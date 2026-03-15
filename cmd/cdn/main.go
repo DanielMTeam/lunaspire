@@ -2,9 +2,11 @@ package main
 
 import (
 	"log"
+	"lunaspire/internal/auth"
+
 	"github.com/joho/godotenv"
-	"lunaspire/internal/cdn/auth"
 )
+
 func main() {
 	if err := godotenv.Load(); err != nil {
 		log.Fatal("error loading .env file")

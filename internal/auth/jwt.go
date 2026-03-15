@@ -6,13 +6,14 @@ import (
 	"os"
 	"strconv"
 	"time"
+
 	"github.com/golang-jwt/jwt/v5"
 )
 
 var (
-	SecretKey []byte
+	SecretKey   []byte
 	DownloadTTL time.Duration
-	ConfirmTTL time.Duration
+	ConfirmTTL  time.Duration
 )
 
 func InitConfig() {
@@ -40,22 +41,22 @@ func InitConfig() {
 }
 
 type DownloadClaims struct {
-	Type string `json:"type"`
+	Type     string `json:"type"`
 	FileHash string `json:"filehash"`
 	jwt.RegisteredClaims
 }
 
 type UploadClaims struct {
-	Type string `json:"type"`
+	Type      string `json:"type"`
 	ProjectID string `json:"project"`
-	UserID string `json:"user"`
-	Guard string `json:"guard"`
+	UserID    string `json:"user"`
+	Guard     string `json:"guard"`
 	jwt.RegisteredClaims
 }
 
 type ConfirmClaims struct {
-	Type string `json:"type"`
-	Guard string `json:"guard"`
+	Type     string `json:"type"`
+	Guard    string `json:"guard"`
 	FileHash string `json:"filehash"`
 	jwt.RegisteredClaims
 }
@@ -95,14 +96,16 @@ func CheckUploadToken(tokenString string) (*UploadClaims, error) {
 		return nil, err
 	}
 
-	if !token.Valid {
+	claims, ok := token.Claims.(*UploadClaims)
+
+	if !ok || !token.Valid {
 		return nil, errors.New("invalid token")
 	}
 	if claims.Type != "upload" {
 		return nil, errors.New("invalid token: waiting for upload type token")
 	}
 
-	return claims.ProjectID, claims.UserID, claims.Guard, nil
+	return claims, nil
 }
 
 func CheckDownloadToken(tokenString string) (string, error) {
@@ -110,15 +113,15 @@ func CheckDownloadToken(tokenString string) (string, error) {
 		return SecretKey, nil
 	})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 
 	claims, ok := token.Claims.(*DownloadClaims)
 	if !ok || !token.Valid {
-		return nil, errors.New("invalid token")
+		return "", errors.New("invalid token")
 	}
 	if claims.Type != "download" {
-		return nil, errors.New("invalid token: waiting for download type token")
+		return "", errors.New("invalid token: waiting for download type token")
 	}
 
 	return claims.FileHash, nil
