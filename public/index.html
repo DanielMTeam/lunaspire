@@ -1,0 +1,78 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">
+<html>
+<head>
+    <title>Lunaspire</title>
+    <style type="text/css">
+        html, body {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #fff;
+        }
+
+        #luna-box {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 25%;
+        }
+
+        #luna-box img {
+            width: 100%;
+            height: auto;
+            border: 0;
+            display: block;
+        }
+    </style>
+</head>
+<body>
+
+<div id="luna-box">
+    <img src="/lunaspire.png" alt="Lunaspire logo" id="luna-img">
+</div>
+
+<script type="text/javascript">
+    var box = document.getElementById('luna-box');
+    // starts
+    var x = 10;
+    var y = 10;
+    // speeds
+    var dx = 2;
+    var dy = 2;
+    
+    function update() {
+        // window size
+        var winW = document.documentElement.clientWidth || document.body.clientWidth;
+        var winH = document.documentElement.clientHeight || document.body.clientHeight;
+        
+        // logo size
+        var boxW = box.offsetWidth;
+        var boxH = box.offsetHeight;
+
+        // position update
+        x += dx;
+        y += dy;
+
+        // bounce logic
+        if (x + boxW >= winW || x <= 0) {
+            dx = -dx;
+            x = (x <= 0) ? 0 : winW - boxW;
+        }
+        
+        if (y + boxH >= winH || y <= 0) {
+            dy = -dy;
+            y = (y <= 0) ? 0 : winH - boxH;
+        }
+
+        // append new position
+        box.style.left = x + 'px';
+        box.style.top = y + 'px';
+    }
+
+    // approx 50fps
+    setInterval(update, 20);
+</script>
+
+</body>
+</html>
