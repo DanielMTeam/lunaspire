@@ -3,30 +3,21 @@ package main
 import (
 	"log"
 	"net/http"
-	"os"
 	"time"
 
+	"lunaspire/src/common/env" // Should be imported before any other package that uses env.Get to ensure environment variables are loaded.
+	"lunaspire/src/common/ratelimit"
 	"lunaspire/src/services"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/joho/godotenv"
 )
 
-func getEnv(key, fallback string) string {
-	if value, ok := os.LookupEnv(key); ok {
-		return value
-	}
-	return fallback
-}
-
 func main() {
-	if err := godotenv.Load(); err != nil {
-		log.Println("Warning: .env file not found, relying on environment variables")
-	}
-
-	port := getEnv("PORT", "8080")
+	port := env.Get("PORT", "8080")
 
 	r := chi.NewRouter()
+
+	r.Use(ratelimit.RateLimit)
 
 	// Services routes registration;
 	for _, route := range services.AllRoutes {
