@@ -1,16 +1,17 @@
  
 # <img align="right" src="public/lunaspire.png" alt="lunaspire" title="lunaspire" height="350px" > LunaSpire
-<b><i>Awesome high-performance engine for your CDN; and also for notifications and analytics (in future)</b></i>
+<b><i>High-performance CDN engine, with future support for notifications and analytics</b></i>
 
 Initially, **this project was planned as a group of microservices that would solve some of Django's problems** (which, in many ways, concern Python itself; especially its speed)
+# Why?
 
-But anyway, if you want, **you can use this in your other projects** *(including those that will program in other languages)*
+Originally attached to [LunaStore](https://git.myslivets.com/myslivets/project-luna/lunastore), this was a collection of microservices, that would partially replace Django at tasks like user notifications and content delivery. But after the original project grew, we realised it would be better to separate these projects from each other, for our (and your!) convenience.
 
+This project is portable and can be used in your projects as a somewhat alternative to S3 Buckets.
 
-# What is currently available?
-Currently, LunaSpire has the following list of modules:
-- CDN (lunaspire.cdn) (in development) - this is a fast microservice for sending/receiving files for a huge number of users
-- Notifications (lunaspire.notifications) (planned) - this is a fast microservice for notifications on your website, built on **Redis Sessions**, which allows you to work with large user flows
-- Analytics (lunaspire.analytics) (planned) 
+# Available modules
+- CDN (lunaspire.cdn) (in development) - a fast microservice for sending/receiving files for huge number of users
+- Notifications (lunaspire.notifications) (planned) - notifications for your website, built on **Redis Sessions**, which allows you to work with large user flows
+- Analytics (lunaspire.analytics) (planned) - analytical engine for your project, easily integratable to existing analytics websites like [Umami](https://umami.is/)
 
-**If you'd like to contribute to the project or become a developer, please email us:** questions@myslivets.com
+**If you'd like to contribute to the project or become a developer, please email us at** questions@myslivets.com
