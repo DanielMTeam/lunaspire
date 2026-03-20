@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"lunaspire/src/common/env" // Should be imported before any other package that uses env.Get to ensure environment variables are loaded.
@@ -18,6 +19,9 @@ func main() {
 	r := chi.NewRouter()
 
 	r.Use(ratelimit.RateLimit)
+
+	filesDir := http.Dir("./public")
+	FileServer(r, "/public", filesDir)
 
 	// Services routes registration;
 	for _, route := range services.AllRoutes {
@@ -50,4 +54,23 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal("Error starting server:", err)
 	}
+}
+
+func FileServer(r chi.Router, path string, root http.FileSystem) {
+	if strings.ContainsAny(path, "{}*") {
+		panic("FileServer does not permit any URL parameters.")
+	}
+
+	if path != "/" && path[len(path)-1] != '/' {
+		r.Get(path, http.RedirectHandler(path+"/", http.StatusMovedPermanently).ServeHTTP)
+		path += "/"
+	}
+	path += "*"
+
+	r.Get(path, func(w http.ResponseWriter, r *http.Request) {
+		rctx := chi.RouteContext(r.Context())
+		pathPrefix := strings.TrimSuffix(rctx.RoutePattern(), "/*")
+		fs := http.StripPrefix(pathPrefix, http.FileServer(root))
+		fs.ServeHTTP(w, r)
+	})
 }

@@ -18,9 +18,10 @@ type DownloadTokenClaims struct {
 
 type UploadTokenClaims struct {
 	Type    string `json:"type"`
-	Project string `json:"project"`
-	User    string `json:"user"`
+	Project int    `json:"project"`
+	User    int    `json:"user"`
 	Guard   string `json:"guard"`
+	Mode    string `json:"mode"`
 	jwt.StandardClaims
 }
 
