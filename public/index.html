@@ -2,20 +2,23 @@
 <html>
 <head>
     <title>Lunaspire</title>
+    <link rel="icon" type="image/png" href="/public/lunaspire-icon.png">
     <style type="text/css">
         html, body {
             height: 100%;
             margin: 0;
             padding: 0;
             overflow: hidden;
-            background-color: #fff;
+            background-color: #000;
         }
 
         #luna-box {
+            --hue-rotation: 0;
             position: absolute;
             left: 0;
             top: 0;
-            width: 25%;
+            width: 15%;
+            filter: hue-rotate(var(--hue-rotation))
         }
 
         #luna-box img {
@@ -29,7 +32,7 @@
 <body>
 
 <div id="luna-box">
-    <img src="/lunaspire.png" alt="Lunaspire logo" id="luna-img">
+    <img src="/public/lunaspire-icon.png" alt="Lunaspire logo" id="luna-img">
 </div>
 
 <script type="text/javascript">
@@ -41,6 +44,8 @@
     var dx = 2;
     var dy = 2;
     
+    var filterdeg = 0;
+
     function update() {
         // window size
         var winW = document.documentElement.clientWidth || document.body.clientWidth;
@@ -58,16 +63,19 @@
         if (x + boxW >= winW || x <= 0) {
             dx = -dx;
             x = (x <= 0) ? 0 : winW - boxW;
+            filterdeg += 20;
         }
         
         if (y + boxH >= winH || y <= 0) {
             dy = -dy;
             y = (y <= 0) ? 0 : winH - boxH;
+            filterdeg += 40;
         }
 
         // append new position
         box.style.left = x + 'px';
         box.style.top = y + 'px';
+        box.style.setProperty("--hue-rotation", filterdeg + "deg");
     }
 
     // approx 50fps
