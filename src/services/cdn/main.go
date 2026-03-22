@@ -2,28 +2,66 @@ package cdn
 
 import (
 	"fmt"
+	"lunaspire/src/common/cas"
+	"lunaspire/src/common/db"
 	"lunaspire/src/common/env"
 	"lunaspire/src/common/response"
-	"lunaspire/src/router"
+	"lunaspire/src/common/types"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 )
 
 func DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if token == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]string{"error": "Token is required"})
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": http.StatusUnauthorized})
 		return
 	}
 
 	decoded, err := CheckDownloadToken(token)
 	if err != nil {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Invalid token", "status": http.StatusUnauthorized})
+		status := http.StatusUnauthorized
+		msg := "Invalid token"
+		if env.IsDev() {
+			msg = err.Error()
+		}
+		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
 		return
 	}
 
-	filePath := decoded.FileHash
-	response.JSON(w, http.StatusOK, map[string]string{"message": "This is the CDN download endpoint.", "file_path": filePath})
+	CDNfile, err := db.GetCDNByID(decoded.CDNFileId)
+	if err != nil {
+		status := http.StatusNotFound
+		msg := "File record not found"
+		if env.IsDev() {
+			msg = err.Error()
+		}
+		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		return
+	}
+
+	if _, err := os.Stat(CDNfile.StoragePath); os.IsNotExist(err) {
+		response.JSON(w, http.StatusNotFound, map[string]interface{}{"message": "Physical file not found", "status": http.StatusNotFound})
+		return
+	}
+
+	finalName := CDNfile.OriginalName
+	if CDNfile.Visibility == "public" {
+		ext := filepath.Ext(CDNfile.StoragePath)
+		if ext == "" {
+			ext = filepath.Ext(CDNfile.OriginalName)
+		}
+		finalName = fmt.Sprintf("%s%s", CDNfile.Filehash, ext)
+	}
+
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", finalName))
+	if CDNfile.Mimetype != "" {
+		w.Header().Set("Content-Type", CDNfile.Mimetype)
+	}
+
+	http.ServeFile(w, r, CDNfile.StoragePath)
 }
 
 func UploadHandler(w http.ResponseWriter, r *http.Request) {
@@ -36,10 +74,15 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		limitInt = 100
 	}
 
-	var size_limit int64 = int64(limitInt) << 20 // 100 MB
+	var size_limit int64 = int64(limitInt) << 20 // to MB
 
 	if err := r.ParseMultipartForm(size_limit); err != nil {
-		response.JSON(w, http.StatusBadRequest, map[string]string{"error": "File too big or bad request"})
+		fmt.Println(err)
+		if env.IsDev() {
+			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		} else {
+			response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "File too big or bad request", "status": http.StatusBadRequest})
+		}
 		return
 	}
 
@@ -47,15 +90,17 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 
 	token := r.FormValue("token")
 	if token == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]string{"error": "Token is required"})
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": http.StatusUnauthorized})
 		return
 	}
 
 	decoded, err := CheckUploadToken(token)
 	if err != nil {
-		// Временно выводим реальную ошибку в консоль сервера
-		fmt.Println("JWT Error:", err)
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"error": err.Error()})
+		if env.IsDev() {
+			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		} else {
+			response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "File too big or bad request", "status": http.StatusBadRequest})
+		}
 		return
 	}
 
@@ -63,18 +108,61 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 
 	file, handler, err := r.FormFile("file")
 	if err != nil {
-		http.Error(w, "Ошибка при чтении файла", http.StatusBadRequest)
+		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "Error reading file", "status": http.StatusInternalServerError})
 		return
 	}
 	defer file.Close()
 
-	response.JSON(w, http.StatusAccepted, map[string]interface{}{
-		"filename": handler.Filename, "filesize": handler.Size,
-		"guard": decoded.Guard, "project": decoded.Project, "user": decoded.User,
-	})
+	casFile := &cas.CASFile{Content: file, Header: handler, Visibility: decoded.Visibility}
+
+	fileHash, _ := casFile.Hash()
+	filepath, mimetype, err := casFile.SaveToDisk()
+	if err != nil {
+		if env.IsDev() {
+			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		} else {
+			response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "Error when saving file", "status": http.StatusBadRequest})
+		}
+		return
+	}
+
+	newDBEntry := &db.LunaspireCDN{
+		ObjectID: decoded.Object, UserID: decoded.User,
+		Visibility: decoded.Visibility, OriginalName: handler.Filename,
+		Size: handler.Size, StoragePath: filepath, Filehash: fileHash,
+		Mimetype: mimetype,
+	}
+
+	newEntry, err := db.CreateCDN(newDBEntry)
+
+	if err != nil {
+		if env.IsDev() {
+			response.JSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		} else {
+			response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "Database error", "status": http.StatusInternalServerError})
+		}
+	}
+
+	tokenUnsigned := &UploadConfirmationTokenClaims{
+		Guard:     decoded.Guard,
+		CDNFileId: newEntry.ID,
+	}
+
+	responseToken, _ := SignUploadConfirmationToken(tokenUnsigned)
+
+	finalResponse := map[string]interface{}{
+		"confirm_token": responseToken,
+		"decoded":       tokenUnsigned,
+	}
+
+	if newDBEntry.Visibility == "public" {
+		finalResponse["filepath"] = newDBEntry.StoragePath
+	}
+
+	response.JSON(w, http.StatusAccepted, finalResponse)
 }
 
-var Routes = []router.RouteOptions{
+var Routes = []types.RouteOptions{
 	{
 		Method:  "GET",
 		Path:    "/cdn/download",

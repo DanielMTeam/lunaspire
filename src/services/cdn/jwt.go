@@ -11,24 +11,24 @@ const (
 )
 
 type DownloadTokenClaims struct {
-	Type     string `json:"type"`
-	FileHash string `json:"filehash"`
+	Type      string `json:"type"`
+	CDNFileId uint   `json:"file_id"`
 	jwt.StandardClaims
 }
 
 type UploadTokenClaims struct {
-	Type    string `json:"type"`
-	Project int    `json:"project"`
-	User    int    `json:"user"`
-	Guard   string `json:"guard"`
-	Mode    string `json:"mode"`
+	Type       string `json:"type"`
+	Object     string `json:"object"`
+	User       string `json:"user"`
+	Guard      string `json:"guard"`
+	Visibility string `json:"mode"`
 	jwt.StandardClaims
 }
 
 type UploadConfirmationTokenClaims struct {
-	Type     string `json:"type"`
-	Guard    string `json:"guard"`
-	FileHash string `json:"filehash"`
+	Type      string `json:"type"`
+	Guard     string `json:"guard"`
+	CDNFileId uint   `json:"file_id"`
 	jwt.StandardClaims
 }
 

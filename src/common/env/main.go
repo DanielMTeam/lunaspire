@@ -19,3 +19,7 @@ func Get(key, fallback string) string {
 	}
 	return fallback
 }
+
+func IsDev() bool {
+	return Get("APP_ENV", "production") == "development"
+}

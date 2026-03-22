@@ -1,16 +1,18 @@
 package services
 
 import (
-	"lunaspire/src/router"
+	"lunaspire/src/common/env"
+	"lunaspire/src/common/types"
 	"lunaspire/src/services/cdn"
+	"lunaspire/src/services/dev"
 	"net/http"
 )
 
-var AllRoutes = []router.RouteOptions{}
+var AllRoutes = []types.RouteOptions{}
 
 func init() {
 	// This is some kind of a health check route;
-	AllRoutes = []router.RouteOptions{
+	AllRoutes = []types.RouteOptions{
 		{
 			Method: "GET",
 			Path:   "/",
@@ -23,4 +25,8 @@ func init() {
 	// Append services here:
 
 	AllRoutes = append(AllRoutes, cdn.Routes...)
+
+	if env.IsDev() {
+		AllRoutes = append(AllRoutes, dev.Routes...)
+	}
 }
