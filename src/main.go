@@ -13,15 +13,33 @@ import (
 	"lunaspire/src/services"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/cors"
 )
 
 func main() {
 	port := env.Get("PORT", "8080")
 	r := chi.NewRouter()
 
+	// CORS
+	allowedOrigins := strings.Split(env.Get("CORS_ALLOWED_ORIGINS", "*"), ",")
+	for i := range allowedOrigins {
+		allowedOrigins[i] = strings.TrimSpace(allowedOrigins[i])
+	}
+
+	r.Use(cors.Handler(cors.Options{
+		AllowedOrigins:   allowedOrigins,
+		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
+		ExposedHeaders:   []string{"Link"},
+		AllowCredentials: true,
+		MaxAge:           300,
+	}))
+
+	// Static files
 	filesDir := http.Dir("./public")
 	FileServer(r, "/public", filesDir)
 
+	// Microservices
 	r.Group(func(r chi.Router) {
 		r.Use(ratelimit.RateLimit)
 
@@ -36,6 +54,7 @@ func main() {
 		}
 	})
 
+	// etc.
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
