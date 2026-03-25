@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 func DownloadHandler(w http.ResponseWriter, r *http.Request) {
@@ -115,8 +116,44 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 
 	casFile := &cas.CASFile{Content: file, Header: handler, Visibility: decoded.Visibility}
 
+	// IS MIMETYPE ACCEPTABLE
+	mimetype, _ := casFile.GetMimetype()
+	if decoded.AcceptMimetype != nil {
+		pattern := *decoded.AcceptMimetype
+
+		if !isMimeAllowed(mimetype, pattern) {
+			response.JSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{"message": "Media is unacceptable", "mimetype": mimetype, "status": http.StatusUnsupportedMediaType})
+			return
+		}
+	}
+
+	// IF HAS IMAGE OPTIONS
+	if decoded.ImageOptions != nil {
+		if !strings.HasPrefix(mimetype, "image/") {
+			response.JSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{
+				"message": "Image options provided but file is not an image",
+				"status":  http.StatusUnsupportedMediaType,
+			})
+			return
+		}
+
+		if err := ProcessImage(casFile, *decoded.ImageOptions); err != nil {
+			msg := "Image processing failed"
+			if env.IsDev() {
+				msg = err.Error()
+			}
+			response.JSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+				"message": msg,
+				"status":  http.StatusUnprocessableEntity,
+			})
+			return
+		}
+
+		mimetype, _ = casFile.GetMimetype()
+	}
+
 	fileHash, _ := casFile.Hash()
-	filepath, mimetype, err := casFile.SaveToDisk()
+	filepath, _, err := casFile.SaveToDisk()
 	if err != nil {
 		if env.IsDev() {
 			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

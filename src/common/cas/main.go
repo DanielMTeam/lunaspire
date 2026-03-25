@@ -15,7 +15,8 @@ import (
 type CASFile struct {
 	Content    multipart.File
 	Header     *multipart.FileHeader
-	checksum   string
+	Checksum   string
+	Mimetype   string
 	Visibility string
 }
 
@@ -24,22 +25,53 @@ const (
 	VisibilityPrivate = "private"
 )
 
-func (c *CASFile) Hash() (string, error) {
-	if c.checksum != "" {
-		return c.checksum, nil
+func (c *CASFile) GetMimetype() (string, error) {
+	if c.Mimetype != "" {
+		return c.Mimetype, nil
 	}
-
-	hash := sha256.New()
 	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
 
+	buffer := make([]byte, 512)
+	n, _ := io.ReadFull(c.Content, buffer)
+	c.Mimetype = http.DetectContentType(buffer[:n])
+
+	_, err := c.Content.Seek(0, io.SeekStart)
+	return c.Mimetype, err
+}
+
+func (c *CASFile) Hash() (string, error) {
+	if c.Checksum != "" {
+		return c.Checksum, nil
+	}
+
+	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+
+	hash := sha256.New()
 	if _, err := io.Copy(hash, c.Content); err != nil {
 		return "", err
 	}
 
-	c.checksum = hex.EncodeToString(hash.Sum(nil))
-	return c.checksum, nil
+	c.Checksum = hex.EncodeToString(hash.Sum(nil))
+	return c.Checksum, nil
+}
+
+func (c *CASFile) getExtension() string {
+	mType, _ := c.GetMimetype()
+	exts, _ := mime.ExtensionsByType(mType)
+
+	if len(exts) > 0 {
+		return exts[0]
+	}
+
+	if ext := filepath.Ext(c.Header.Filename); ext != "" {
+		return ext
+	}
+
+	return ".bin"
 }
 
 func (c *CASFile) SaveToDisk() (string, string, error) {
@@ -48,47 +80,27 @@ func (c *CASFile) SaveToDisk() (string, string, error) {
 		return "", "", err
 	}
 
-	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
-		return "", "", err
+	mimetype, err := c.GetMimetype()
+	if err != nil {
+		return "", "", fmt.Errorf("mimetype fail: %w", err)
 	}
+	ext := c.getExtension()
 
-	buffer := make([]byte, 512)
-	n, _ := c.Content.Read(buffer)
-	mimetype := http.DetectContentType(buffer[:n])
-
-	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
-		return "", "", err
-	}
-
-	exts, _ := mime.ExtensionsByType(mimetype)
-	var ext string
-	if len(exts) > 0 {
-		ext = exts[0]
-	} else {
-		ext = filepath.Ext(c.Header.Filename)
-	}
-
-	if ext == "" {
-		ext = ".bin"
-	}
-
-	shard1 := hash[:2]
-	shard2 := hash[2:4]
+	shard1, shard2 := hash[:2], hash[2:4]
 
 	baseDir := "storage"
 	if c.Visibility == VisibilityPublic {
 		baseDir = "public"
 	}
 	targetDir := filepath.Join(baseDir, shard1, shard2)
-
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return "", "", fmt.Errorf("failed to create directory: %w", err)
-	}
-
 	fullPath := filepath.Join(targetDir, hash+ext)
 
 	if _, err := os.Stat(fullPath); err == nil {
 		return filepath.ToSlash(fullPath), mimetype, nil
+	}
+
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		return "", "", fmt.Errorf("failed to create directory: %w", err)
 	}
 
 	out, err := os.Create(fullPath)

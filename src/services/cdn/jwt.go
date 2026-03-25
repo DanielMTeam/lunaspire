@@ -16,12 +16,22 @@ type DownloadTokenClaims struct {
 	jwt.StandardClaims
 }
 
+type ImageOptionsClaims struct {
+	MaxWidth    int `json:"mw,omitempty"`
+	MaxHeight   int `json:"mh,omitempty"`
+	JPEGQuality int `json:"jq,omitempty"`
+}
+
 type UploadTokenClaims struct {
 	Type       string `json:"type"`
 	Object     string `json:"object"`
 	User       string `json:"user"`
 	Guard      string `json:"guard"`
 	Visibility string `json:"mode"`
+
+	AcceptMimetype *string             `json:"accept,omitempty"` // Accept can be: "image/*;!image/svg+xml"
+	ImageOptions   *ImageOptionsClaims `json:"img_opts,omitempty"`
+
 	jwt.StandardClaims
 }
 

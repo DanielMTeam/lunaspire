@@ -1,0 +1,103 @@
+package cdn
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"lunaspire/src/common/cas"
+	"strings"
+
+	"github.com/nfnt/resize"
+)
+
+func isMimeAllowed(mime string, fullPattern string) bool {
+	mime = strings.ToLower(strings.TrimSpace(mime))
+	patterns := strings.Split(fullPattern, ";")
+
+	allowed := false
+
+	for _, p := range patterns {
+		p = strings.TrimSpace(p)
+		if strings.HasPrefix(p, "!") {
+			continue
+		}
+		if matchSinglePattern(mime, p) {
+			allowed = true
+		}
+	}
+
+	if allowed {
+		for _, p := range patterns {
+			p = strings.TrimSpace(p)
+			if strings.HasPrefix(p, "!") {
+				if matchSinglePattern(mime, p[1:]) {
+					return false
+				}
+			}
+		}
+	}
+
+	return allowed
+}
+
+func matchSinglePattern(mime, pattern string) bool {
+	if pattern == "*" || pattern == "*/*" {
+		return true
+	}
+	if strings.HasSuffix(pattern, "/*") {
+		return strings.HasPrefix(mime, pattern[:len(pattern)-1])
+	}
+	if strings.HasPrefix(pattern, "*") {
+		return strings.HasSuffix(mime, pattern[1:])
+	}
+	return mime == pattern
+}
+
+func ProcessImage(c *cas.CASFile, opts ImageOptionsClaims) error {
+	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+
+	img, format, err := image.Decode(c.Content)
+	if err != nil {
+		return fmt.Errorf("decode error: %w", err)
+	}
+
+	uintW, uintH := uint(opts.MaxWidth), uint(opts.MaxHeight)
+	if uintW > 0 || uintH > 0 {
+		img = resize.Resize(uintW, uintH, img, resize.Lanczos3)
+	}
+
+	buf := new(bytes.Buffer)
+
+	if opts.JPEGQuality > 0 {
+		err = jpeg.Encode(buf, img, &jpeg.Options{Quality: opts.JPEGQuality})
+		c.Mimetype = "image/jpeg"
+	} else {
+		if format == "png" {
+			err = png.Encode(buf, img)
+		} else {
+			err = jpeg.Encode(buf, img, nil)
+		}
+	}
+
+	if err != nil {
+		return err
+	}
+
+	c.Checksum = ""
+
+	c.Content = &bufferFile{bytes.NewReader(buf.Bytes())}
+
+	_, err = c.Hash()
+	return err
+}
+
+type bufferFile struct {
+	*bytes.Reader
+}
+
+func (b *bufferFile) Close() error { return nil }
