@@ -5,6 +5,7 @@ import (
 	"lunaspire/src/common/jwt"
 	"lunaspire/src/common/response"
 	"lunaspire/src/common/types"
+	"time"
 
 	"net"
 	"net/http"
@@ -32,6 +33,14 @@ func SignJWT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
+
+	if _, ok := incomingClaims["iat"]; !ok {
+		incomingClaims["iat"] = time.Now().Unix()
+	}
+
+	if _, ok := incomingClaims["exp"]; !ok {
+		incomingClaims["exp"] = time.Now().Add(24 * time.Hour).Unix()
+	}
 
 	tokenString, err := jwt.SignToken(incomingClaims)
 

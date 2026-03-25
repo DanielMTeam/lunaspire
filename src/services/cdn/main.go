@@ -105,6 +105,30 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if decoded.IssuedAt == nil {
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
+			"message": "Token must have an 'iat' field",
+		})
+		return
+	}
+
+	var iat int64 = 0
+	if decoded.IssuedAt != nil {
+		iat = decoded.IssuedAt.Unix()
+	}
+
+	token_fingerprint := fmt.Sprintf("%d-%s", iat, decoded.Guard)
+
+	exists, err := db.GetCDNByFingerprint(token_fingerprint)
+
+	if err == nil && exists != nil {
+		response.JSON(w, http.StatusConflict, map[string]interface{}{
+			"message": "Token already used",
+			"status":  http.StatusConflict,
+		})
+		return
+	}
+
 	// READING FILE
 
 	file, handler, err := r.FormFile("file")
@@ -167,7 +191,7 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		ObjectID: decoded.Object, UserID: decoded.User,
 		Visibility: decoded.Visibility, OriginalName: handler.Filename,
 		Size: handler.Size, StoragePath: filepath, Filehash: fileHash,
-		Mimetype: mimetype,
+		Mimetype: mimetype, TokenFingerprint: token_fingerprint,
 	}
 
 	newEntry, err := db.CreateCDN(newDBEntry)
