@@ -15,32 +15,44 @@ import (
 
 func isMimeAllowed(mime string, fullPattern string) bool {
 	mime = strings.ToLower(strings.TrimSpace(mime))
-	patterns := strings.Split(fullPattern, ";")
+	// split by semicolon, then process each rule
+	rules := strings.Split(fullPattern, ";")
+	isAllowed := false
 
-	allowed := false
-
-	for _, p := range patterns {
-		p = strings.TrimSpace(p)
-		if strings.HasPrefix(p, "!") {
+	for _, rule := range rules {
+		rule = strings.TrimSpace(rule)
+		if rule == "" {
 			continue
 		}
-		if matchSinglePattern(mime, p) {
-			allowed = true
-		}
-	}
 
-	if allowed {
-		for _, p := range patterns {
-			p = strings.TrimSpace(p)
-			if strings.HasPrefix(p, "!") {
-				if matchSinglePattern(mime, p[1:]) {
-					return false
+		if strings.HasPrefix(rule, "!") {
+			forbiddenPattern := strings.ToLower(strings.TrimSpace(rule[1:]))
+			// if our mime matches the forbidden pattern, deny
+			if forbiddenPattern == "*/*" || mime == forbiddenPattern ||
+				(strings.HasSuffix(forbiddenPattern, "/*") && strings.HasPrefix(mime, strings.TrimSuffix(forbiddenPattern, "*"))) {
+				return false
+			}
+			continue
+		}
+		// if our mime matches any allowed pattern, allow
+		allowedTypes := strings.Split(rule, ",")
+		for _, allowed := range allowedTypes {
+			allowed = strings.ToLower(strings.TrimSpace(allowed))
+			if allowed == "" {
+				continue
+			}
+			if allowed == "*/*" || mime == allowed {
+				isAllowed = true
+			} else if strings.HasSuffix(allowed, "/*") {
+				prefix := strings.TrimSuffix(allowed, "/*")
+				if strings.HasPrefix(mime, prefix) {
+					isAllowed = true
 				}
 			}
 		}
 	}
 
-	return allowed
+	return isAllowed
 }
 
 func matchSinglePattern(mime, pattern string) bool {
