@@ -69,10 +69,28 @@ func matchSinglePattern(mime, pattern string) bool {
 }
 
 func ProcessImage(c *cas.CASFile, opts ImageOptionsClaims) error {
+	// back to the beginning
 	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 
+	// secure decode
+	config, _, err := image.DecodeConfig(c.Content)
+	if err != nil {
+		return fmt.Errorf("decode config error: %w", err)
+	}
+
+	// fix oom problem
+	const maxSafeDimension = 2048
+	if config.Width > maxSafeDimension || config.Height > maxSafeDimension {
+		return fmt.Errorf("image dimensions too large (%dx%d), max allowed is %dx%d", config.Width, config.Height, maxSafeDimension, maxSafeDimension)
+	}
+
+	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+
+	// secure decode
 	img, format, err := image.Decode(c.Content)
 	if err != nil {
 		return fmt.Errorf("decode error: %w", err)
