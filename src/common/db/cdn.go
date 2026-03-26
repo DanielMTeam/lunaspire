@@ -17,6 +17,7 @@ type LunaspireCDN struct {
 	Visibility       string         `gorm:"column:visibility;default:private"`
 	CreatedAt        time.Time      `gorm:"column:created_at"`
 	DeletedAt        gorm.DeletedAt `gorm:"column:deleted_at;index"`
+	DeleteReason     string         `gorm:"column:delete_reason"`
 	StoragePath      string         `gorm:"column:storage_path"`
 	Filehash         string         `gorm:"column:filehash"`
 	TokenFingerprint string         `gorm:"column:token_fingerprint"`
@@ -54,4 +55,11 @@ func CreateCDN(cdn *LunaspireCDN) (*LunaspireCDN, error) {
 	}
 
 	return cdn, nil
+}
+
+func IncrementDNCount(id uint) error {
+	result := DB.Model(&LunaspireCDN{}).Where("id = ?", id).
+		Update("dn_count", gorm.Expr("dn_count + ?", 1))
+
+	return result.Error
 }

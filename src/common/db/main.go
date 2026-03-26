@@ -53,7 +53,7 @@ func init() {
 		log.Fatalf("Database connection error: %v", err)
 	}
 
-	err = DB.AutoMigrate(&LunaspireCDN{}, &UsedToken{})
+	err = DB.AutoMigrate(&LunaspireCDN{})
 	if err != nil {
 		log.Fatalf("Database migration error: %v", err)
 	}

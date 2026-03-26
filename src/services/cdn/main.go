@@ -2,7 +2,6 @@ package cdn
 
 import (
 	"fmt"
-	"io"
 	"lunaspire/src/common/cas"
 	"lunaspire/src/common/db"
 	"lunaspire/src/common/env"
@@ -63,10 +62,34 @@ func DownloadHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", CDNfile.Mimetype)
 	}
 
+	if err := db.IncrementDNCount(CDNfile.ID); err != nil {
+		fmt.Printf("Failed to increment download count for ID %d: %v", CDNfile.ID, err)
+	}
+
 	http.ServeFile(w, r, CDNfile.StoragePath)
 }
 
 func UploadHandler(w http.ResponseWriter, r *http.Request) {
+
+	// SIZE LIMIT
+	limitStr := env.Get("FILESIZE_LIMIT", "100")
+
+	limitInt, err := strconv.Atoi(limitStr)
+	if err != nil {
+		limitInt = 100
+	}
+
+	var size_limit int64 = int64(limitInt) << 20 // to MB
+
+	if err := r.ParseMultipartForm(size_limit); err != nil {
+		fmt.Println(err)
+		if env.IsDev() {
+			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		} else {
+			response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "File too big or bad request", "status": http.StatusBadRequest})
+		}
+		return
+	}
 
 	// TOKEN DECODING
 
@@ -100,7 +123,9 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 
 	token_fingerprint := fmt.Sprintf("%d-%s", iat, decoded.Guard)
 
-	if db.IsTokenUsed(iat, decoded.Guard) {
+	exists, err := db.GetCDNByFingerprint(token_fingerprint)
+
+	if err == nil && exists != nil {
 		response.JSON(w, http.StatusConflict, map[string]interface{}{
 			"message": "Token already used",
 			"status":  http.StatusConflict,
@@ -108,31 +133,8 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// SIZE LIMIT
-	limitStr := env.Get("FILESIZE_LIMIT", "100")
-
-	limitInt, err := strconv.Atoi(limitStr)
-	if err != nil {
-		limitInt = 100
-	}
-
-	var size_limit int64 = int64(limitInt) << 20 // to MB
-
-	if err := r.ParseMultipartForm(size_limit); err != nil {
-		fmt.Println(err)
-		if env.IsDev() {
-			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		} else {
-			response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "File too big or bad request", "status": http.StatusBadRequest})
-		}
-		return
-	}
-	if r.FormValue("mime_type") == "" {
-		response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "Field 'mime_type' is required", "status": http.StatusBadRequest})
-		return
-	}
-
 	// READING FILE
+
 	file, handler, err := r.FormFile("file")
 	if err != nil {
 		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "Error reading file", "status": http.StatusInternalServerError})
@@ -140,39 +142,22 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	// sniffing: detect real mime type (protection against renamed HTML/JS, aka XSS)
-	buff := make([]byte, 512)
-	n, err := file.Read(buff)
-	if err != nil && err != io.EOF {
-		fmt.Println("error of read for sniffing:", err)
-	}
-
-	if _, err := file.Seek(0, 0); err != nil {
-		fmt.Println("file seek error:", err)
-	}
-
-	realMime := http.DetectContentType(buff[:n])
-
 	casFile := &cas.CASFile{Content: file, Header: handler, Visibility: decoded.Visibility}
 
-	casFile.SaveToDisk()
-
+	// IS MIMETYPE ACCEPTABLE
+	mimetype, _ := casFile.GetMimetype()
 	if decoded.AcceptMimetype != nil {
 		pattern := *decoded.AcceptMimetype
 
-		if !isMimeAllowed(realMime, pattern) {
-			response.JSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{
-				"message":  "Media is unacceptable",
-				"mimetype": realMime,
-				"status":   http.StatusUnsupportedMediaType,
-			})
+		if !isMimeAllowed(mimetype, pattern) {
+			response.JSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{"message": "Media is unacceptable", "mimetype": mimetype, "status": http.StatusUnsupportedMediaType})
 			return
 		}
 	}
 
 	// IF HAS IMAGE OPTIONS
 	if decoded.ImageOptions != nil {
-		if !strings.HasPrefix(realMime, "image/") {
+		if !strings.HasPrefix(mimetype, "image/") {
 			response.JSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{
 				"message": "Image options provided but file is not an image",
 				"status":  http.StatusUnsupportedMediaType,
@@ -191,8 +176,8 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		// if picture was processed, realMime may have changed
-		realMime, _ = casFile.GetMimetype()
+
+		mimetype, _ = casFile.GetMimetype()
 	}
 
 	fileHash, _ := casFile.Hash()
@@ -210,7 +195,7 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		ObjectID: decoded.Object, UserID: decoded.User,
 		Visibility: decoded.Visibility, OriginalName: handler.Filename,
 		Size: handler.Size, StoragePath: filepath, Filehash: fileHash,
-		Mimetype: realMime, TokenFingerprint: token_fingerprint,
+		Mimetype: mimetype, TokenFingerprint: token_fingerprint,
 	}
 
 	newEntry, err := db.CreateCDN(newDBEntry)
@@ -223,23 +208,16 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	db.MarkTokenUsed(iat, decoded.Guard)
-
 	tokenUnsigned := &UploadConfirmationTokenClaims{
-		Type:      "cdn-confirm",
 		Guard:     decoded.Guard,
 		CDNFileId: newEntry.ID,
 	}
 
 	responseToken, _ := SignUploadConfirmationToken(tokenUnsigned)
 
-	cleanPath := strings.TrimPrefix(newDBEntry.StoragePath, "public/")
-	cleanPath = strings.TrimPrefix(cleanPath, "/")
-
 	finalResponse := map[string]interface{}{
 		"confirm_token": responseToken,
 		"decoded":       tokenUnsigned,
-		"filepath":      cleanPath,
 	}
 
 	if newDBEntry.Visibility == "public" {
