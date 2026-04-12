@@ -1,6 +1,7 @@
 package notifications
 
 import (
+	"encoding/json"
 	"log"
 	"lunaspire/src/common/db"
 	"lunaspire/src/common/rdb"
@@ -88,7 +89,7 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payload, err := rdb.FetchNotification(userIDStr, wt)
+	payloadRaw, err := rdb.FetchNotification(userIDStr, wt)
 
 	if err != nil {
 		log.Printf("Redis error for user %s: %v", userIDStr, err)
@@ -99,7 +100,7 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if payload == "" {
+	if payloadRaw == "" {
 		response.JSON(w, http.StatusNoContent, map[string]interface{}{
 			"message": "No new notifications",
 			"status":  http.StatusNoContent,
@@ -107,9 +108,22 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var notification db.Notification
+
+	err = json.Unmarshal([]byte(payloadRaw), &notification)
+	if err != nil {
+		log.Printf("Unmarshal error for user %s: %v", userIDStr, err)
+		// Если в Redis лежат битые данные, можно вернуть ошибку или сырую строку
+		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"message": "Data corruption error",
+			"status":  http.StatusInternalServerError,
+		})
+		return
+	}
+
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"status":  "ok",
-		"payload": payload,
+		"payload": notification,
 	})
 }
 
