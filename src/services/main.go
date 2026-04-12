@@ -5,6 +5,7 @@ import (
 	"lunaspire/src/common/types"
 	"lunaspire/src/services/cdn"
 	"lunaspire/src/services/dev"
+	"lunaspire/src/services/notifications"
 	"net/http"
 )
 
@@ -25,6 +26,7 @@ func init() {
 	// Append services here:
 
 	AllRoutes = append(AllRoutes, cdn.Routes...)
+	AllRoutes = append(AllRoutes, notifications.Routes...)
 
 	if env.IsDev() {
 		AllRoutes = append(AllRoutes, dev.Routes...)
