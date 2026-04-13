@@ -172,6 +172,17 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	total_notifies, total_unreads, err := db.GetTotalNotifications(claims.UserID)
+
+	if err != nil {
+		log.Printf("Database error for user %d: %v", claims.UserID, err)
+		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"message": "Internal Server Error",
+			"status":  http.StatusInternalServerError,
+		})
+		return
+	}
+
 	notifies, err := db.GetUserNotifications(claims.UserID, pageInt, limitInt)
 	if err != nil {
 		log.Printf("Database error for user %d: %v", claims.UserID, err)
@@ -182,20 +193,13 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	total_notifies, err := db.GetTotalNotifications(claims.UserID)
-	if err != nil {
-		log.Printf("Database error for user %d: %v", claims.UserID, err)
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"message": "Internal Server Error",
-			"status":  http.StatusInternalServerError,
-		})
-		return
-	}
+	db.MarkAllAsViewed(claims.UserID)
 
 	response.JSON(w, http.StatusOK, map[string]interface{}{
-		"status": "ok",
-		"total":  total_notifies,
-		"data":   notifies,
+		"status":       "ok",
+		"total":        total_notifies,
+		"total_unread": total_unreads,
+		"data":         notifies,
 	})
 }
 

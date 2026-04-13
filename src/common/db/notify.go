@@ -49,21 +49,26 @@ func GetUserNotifications(userID int64, page int, pageSize int) ([]Notification,
 		return nil, result.Error
 	}
 
-	MarkAllAsViewed(userID)
-
 	return notifications, nil
 }
 
-func GetTotalNotifications(userID int64) (int64, error) {
-	var count int64
+func GetTotalNotifications(userID int64) (total int64, unread int64, err error) {
+	err = DB.Model(&Notification{}).
+		Where("user_id = ?", userID).
+		Count(&total).Error
 
-	result := DB.Model(&Notification{}).Where("user_id = ?", userID).Count(&count)
-
-	if result.Error != nil {
-		return 0, result.Error
+	if err != nil {
+		return 0, 0, err
 	}
 
-	return count, nil
+	err = DB.Model(&Notification{}).
+		Where("user_id = ? AND viewed_at IS NULL", userID).
+		Count(&unread).Error
+	if err != nil {
+		return total, 0, err
+	}
+
+	return total, unread, nil
 }
 
 func CreateNotification(notif *Notification) (*Notification, error) {
