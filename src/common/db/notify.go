@@ -54,6 +54,18 @@ func GetUserNotifications(userID int64, page int, pageSize int) ([]Notification,
 	return notifications, nil
 }
 
+func GetTotalNotifications(userID int64) (int64, error) {
+	var count int64
+
+	result := DB.Model(&Notification{}).Where("user_id = ?", userID).Count(&count)
+
+	if result.Error != nil {
+		return 0, result.Error
+	}
+
+	return count, nil
+}
+
 func CreateNotification(notif *Notification) (*Notification, error) {
 	result := DB.Create(notif)
 	if result.Error != nil {

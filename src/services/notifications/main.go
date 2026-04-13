@@ -182,9 +182,20 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	total_notifies, err := db.GetTotalNotifications(claims.UserID)
+	if err != nil {
+		log.Printf("Database error for user %d: %v", claims.UserID, err)
+		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"message": "Internal Server Error",
+			"status":  http.StatusInternalServerError,
+		})
+		return
+	}
+
 	response.JSON(w, http.StatusOK, map[string]interface{}{
-		"status":  "ok",
-		"payload": notifies,
+		"status": "ok",
+		"total":  total_notifies,
+		"data":   notifies,
 	})
 }
 
