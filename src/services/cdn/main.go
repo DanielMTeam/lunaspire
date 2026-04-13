@@ -236,130 +236,147 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, http.StatusAccepted, finalResponse)
 }
 
-func FileInfoHandler(w http.ResponseWriter, r *http.Request) {
+func BatchFileInfoHandler(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if token == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": http.StatusUnauthorized})
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": 401})
 		return
 	}
 
 	decoded, err := CheckGetInfoToken(token)
 	if err != nil {
-		status := http.StatusUnauthorized
 		msg := "Invalid token"
 		if env.IsDev() {
 			msg = err.Error()
 		}
-		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": msg, "status": 401})
 		return
 	}
 
-	CDNfile, err := db.GetCDNUnscopedByID(decoded.CDNFileId)
+	files, err := db.GetCDNUnscopedByIDs(decoded.CDNFileIds)
 	if err != nil {
-		status := http.StatusNotFound
-		msg := "File record not found"
+		msg := "Error fetching records"
 		if env.IsDev() {
 			msg = err.Error()
 		}
-		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": msg, "status": 500})
 		return
 	}
 
-	allFields := map[string]interface{}{
-		"id":            CDNfile.ID,
-		"downloads":     CDNfile.DnCount,
-		"object_id":     CDNfile.ObjectID,
-		"user_id":       CDNfile.UserID,
-		"mimetype":      CDNfile.Mimetype,
-		"size":          CDNfile.Size,
-		"original_name": CDNfile.OriginalName,
-		"visibility":    CDNfile.Visibility,
-		"created_at":    CDNfile.CreatedAt,
-		"deleted_at":    CDNfile.DeletedAt,
-		"delete_reason": CDNfile.DeleteReason,
-		"path":          CDNfile.StoragePath,
-	}
-
-	filteredInfo := make(map[string]interface{})
-
+	var result []map[string]interface{}
+	requestedFields := []string{}
 	if decoded.Send != "" {
-		requestedFields := strings.Split(decoded.Send, ";")
-		for _, field := range requestedFields {
-			field = strings.TrimSpace(field)
-			if val, ok := allFields[field]; ok {
-				filteredInfo[field] = val
+		requestedFields = strings.Split(decoded.Send, ";")
+	}
+
+	for _, file := range files {
+		allFields := map[string]interface{}{
+			"id":            file.ID,
+			"downloads":     file.DnCount,
+			"object_id":     file.ObjectID,
+			"user_id":       file.UserID,
+			"mimetype":      file.Mimetype,
+			"size":          file.Size,
+			"original_name": file.OriginalName,
+			"visibility":    file.Visibility,
+			"created_at":    file.CreatedAt,
+			"deleted_at":    file.DeletedAt,
+			"delete_reason": file.DeleteReason,
+			"path":          file.StoragePath,
+		}
+
+		filtered := make(map[string]interface{})
+		if len(requestedFields) > 0 {
+			for _, field := range requestedFields {
+				field = strings.TrimSpace(field)
+				if val, ok := allFields[field]; ok {
+					filtered[field] = val
+				}
 			}
-
+		} else {
+			for k, v := range allFields {
+				filtered[k] = v
+			}
 		}
-	} else {
-		// recreating to avoid pointer/reference just in case
-		for k, v := range allFields {
-			filteredInfo[k] = v
+
+		if file.DeletedAt.Valid {
+			delete(filtered, "path")
+		} else {
+			delete(filtered, "deleted_at")
+			delete(filtered, "delete_reason")
 		}
+
+		if file.Visibility == "private" {
+			delete(filtered, "path")
+		}
+
+		filtered["id"] = file.ID
+
+		result = append(result, filtered)
 	}
 
-	if CDNfile.DeletedAt.Valid {
-		delete(filteredInfo, "path")
-	} else {
-		delete(filteredInfo, "deleted_at")
-		delete(filteredInfo, "delete_reason")
-	}
-
-	if CDNfile.Visibility == "private" {
-		delete(filteredInfo, "path")
-	}
-
-	response.JSON(w, http.StatusOK, map[string]interface{}{"message": "ok", "status": http.StatusOK, "info": filteredInfo})
+	response.JSON(w, http.StatusOK, map[string]interface{}{
+		"message": "ok",
+		"status":  http.StatusOK,
+		"info":    result,
+	})
 }
 
-func DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
+func BatchDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	token := r.URL.Query().Get("token")
 	if token == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": http.StatusUnauthorized})
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": 401})
 		return
 	}
 
 	decoded, err := CheckDeleteToken(token)
 	if err != nil {
-		status := http.StatusUnauthorized
 		msg := "Invalid token"
 		if env.IsDev() {
 			msg = err.Error()
 		}
-		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": msg, "status": 401})
 		return
 	}
 
-	CDNfile, err := db.GetCDNByID(decoded.CDNFileId)
+	files, err := db.GetCDNByIDs(decoded.CDNFileIds)
 	if err != nil {
-		status := http.StatusNotFound
-		msg := "File record not found"
-		if env.IsDev() {
-			msg = err.Error()
+		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "Failed to fetch files for deletion", "status": 500})
+		return
+	}
+
+	var successIDs []uint
+	var failedIDs []map[string]interface{}
+
+	for _, file := range files {
+		err := db.DeleteFile(file.ID, decoded.Reason)
+		if err != nil {
+			errmsg := "DB update failed"
+			if env.IsDev() {
+				errmsg = err.Error()
+			}
+			failedIDs = append(failedIDs, map[string]interface{}{"id": file.ID, "error": errmsg})
+			continue
 		}
-		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
-		return
+
+		err = cas.DeleteFromDisk(file.StoragePath)
+		if err != nil {
+			fmt.Printf("Warning: physical file not deleted for ID %d: %v\n", file.ID, err)
+		}
+
+		successIDs = append(successIDs, file.ID)
 	}
 
-	if _, err := os.Stat(CDNfile.StoragePath); os.IsNotExist(err) {
-		response.JSON(w, http.StatusNotFound, map[string]interface{}{"message": "Physical file not found", "status": http.StatusNotFound})
-		return
+	statusCode := http.StatusOK
+	if len(failedIDs) > 0 {
+		statusCode = http.StatusMultiStatus
 	}
 
-	err = db.DeleteFile(CDNfile.ID, decoded.Reason)
-	if err != nil {
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "DB deletion failed", "status": 500})
-		return
-	}
-
-	err = cas.DeleteFromDisk(CDNfile.StoragePath)
-	if err != nil {
-		fmt.Printf("Warning: physical file not deleted: %v\n", err)
-	}
-
-	response.JSON(w, http.StatusOK, map[string]interface{}{
-		"message": "File and all its duplicates deleted successfully; Reason appended",
-		"status":  http.StatusOK,
+	response.JSON(w, statusCode, map[string]interface{}{
+		"message": "Batch deletion completed",
+		"status":  statusCode,
+		"deleted": successIDs,
+		"failed":  failedIDs,
 	})
 }
 
@@ -372,12 +389,12 @@ var Routes = []types.RouteOptions{
 	{
 		Method:  "GET",
 		Path:    "/cdn/info",
-		Handler: FileInfoHandler,
+		Handler: BatchFileInfoHandler,
 	},
 	{
 		Method:  "DELETE",
 		Path:    "/cdn/delete",
-		Handler: DeleteFileHandler,
+		Handler: BatchDeleteHandler,
 	},
 	{
 		Method:  "POST",

@@ -19,16 +19,16 @@ type DownloadTokenClaims struct {
 }
 
 type GetInfoTokenClaims struct {
-	Type      string `json:"type"`
-	CDNFileId uint   `json:"file_id"`
-	Send      string `json:"send,omitempty"`
+	Type       string `json:"type"`
+	CDNFileIds []uint `json:"file_ids"`
+	Send       string `json:"send,omitempty"`
 	jwt.StandardClaims
 }
 
 type DeleteFileTokenClaims struct {
-	Type      string `json:"type"`
-	CDNFileId uint   `json:"file_id"`
-	Reason    string `json:"reason"`
+	Type       string `json:"type"`
+	CDNFileIds []uint `json:"file_ids"`
+	Reason     string `json:"reason"`
 	jwt.StandardClaims
 }
 

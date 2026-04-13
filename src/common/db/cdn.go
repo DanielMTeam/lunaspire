@@ -45,6 +45,30 @@ func GetCDNUnscopedByID(id uint) (*LunaspireCDN, error) {
 	return &file, nil
 }
 
+func GetCDNByIDs(ids []uint) ([]LunaspireCDN, error) {
+	var files []LunaspireCDN
+
+	result := DB.Find(&files, ids)
+
+	if result.Error != nil {
+		return nil, result.Error
+	}
+
+	return files, nil
+}
+
+func GetCDNUnscopedByIDs(ids []uint) ([]LunaspireCDN, error) {
+	var files []LunaspireCDN
+
+	result := DB.Unscoped().Find(&files, ids)
+
+	if result.Error != nil {
+		return nil, result.Error
+	}
+
+	return files, nil
+}
+
 func GetCDNByFingerprint(fingerprint string) (*LunaspireCDN, error) {
 	var file LunaspireCDN
 
