@@ -119,3 +119,27 @@ func (c *CASFile) SaveToDisk() (string, string, error) {
 
 	return filepath.ToSlash(fullPath), mimetype, nil
 }
+
+func DeleteFromDisk(path string) error {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil
+	}
+
+	err := os.Remove(path)
+	if err != nil {
+		return fmt.Errorf("failed to delete file: %w", err)
+	}
+
+	cleanEmptyDirs(path)
+
+	return nil
+}
+
+func cleanEmptyDirs(filePath string) {
+	dir := filepath.Dir(filePath)
+	parent := filepath.Dir(dir)
+
+	if err := os.Remove(dir); err == nil {
+		_ = os.Remove(parent)
+	}
+}

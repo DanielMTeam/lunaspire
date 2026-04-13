@@ -35,6 +35,16 @@ func GetCDNByID(id uint) (*LunaspireCDN, error) {
 	return &file, nil
 }
 
+func GetCDNUnscopedByID(id uint) (*LunaspireCDN, error) {
+	var file LunaspireCDN
+
+	result := DB.Unscoped().First(&file, id)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	return &file, nil
+}
+
 func GetCDNByFingerprint(fingerprint string) (*LunaspireCDN, error) {
 	var file LunaspireCDN
 
@@ -55,6 +65,26 @@ func CreateCDN(cdn *LunaspireCDN) (*LunaspireCDN, error) {
 	}
 
 	return cdn, nil
+}
+
+func DeleteFile(id uint, reason string) error {
+	var target LunaspireCDN
+	if err := DB.Select("filehash").First(&target, id).Error; err != nil {
+		return err
+	}
+
+	return DB.Transaction(func(tx *gorm.DB) error {
+		err := tx.Model(&LunaspireCDN{}).
+			Where("filehash = ?", target.Filehash).
+			Update("delete_reason", reason).Error
+		if err != nil {
+			return err
+		}
+
+		err = tx.Where("filehash = ?", target.Filehash).Delete(&LunaspireCDN{}).Error
+
+		return err
+	})
 }
 
 func IncrementDNCount(id uint) error {

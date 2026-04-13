@@ -6,6 +6,8 @@ import (
 
 const (
 	TypeDownload = "cdn-download"
+	TypeDelete   = "cdn-delete"
+	TypeGetInfo  = "cdn-info"
 	TypeUpload   = "cdn-upload"
 	TypeConfirm  = "cdn-confirm"
 )
@@ -13,6 +15,20 @@ const (
 type DownloadTokenClaims struct {
 	Type      string `json:"type"`
 	CDNFileId uint   `json:"file_id"`
+	jwt.StandardClaims
+}
+
+type GetInfoTokenClaims struct {
+	Type      string `json:"type"`
+	CDNFileId uint   `json:"file_id"`
+	Send      string `json:"send,omitempty"`
+	jwt.StandardClaims
+}
+
+type DeleteFileTokenClaims struct {
+	Type      string `json:"type"`
+	CDNFileId uint   `json:"file_id"`
+	Reason    string `json:"reason"`
 	jwt.StandardClaims
 }
 
@@ -49,6 +65,32 @@ func CheckDownloadToken(tokenString string) (*DownloadTokenClaims, error) {
 		return nil, err
 	}
 	if !token.Valid || claims.Type != TypeDownload {
+		return nil, jwt.InvalidTokenError
+	}
+
+	return claims, nil
+}
+
+func CheckGetInfoToken(tokenString string) (*GetInfoTokenClaims, error) {
+	claims := &GetInfoTokenClaims{}
+	token, err := jwt.ParseToken(tokenString, claims)
+	if err != nil {
+		return nil, err
+	}
+	if !token.Valid || claims.Type != TypeGetInfo {
+		return nil, jwt.InvalidTokenError
+	}
+
+	return claims, nil
+}
+
+func CheckDeleteToken(tokenString string) (*DeleteFileTokenClaims, error) {
+	claims := &DeleteFileTokenClaims{}
+	token, err := jwt.ParseToken(tokenString, claims)
+	if err != nil {
+		return nil, err
+	}
+	if !token.Valid || claims.Type != TypeDelete {
 		return nil, jwt.InvalidTokenError
 	}
 

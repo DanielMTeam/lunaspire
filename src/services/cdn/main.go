@@ -32,7 +32,7 @@ func DownloadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	CDNfile, err := db.GetCDNByID(decoded.CDNFileId)
+	CDNfile, err := db.GetCDNUnscopedByID(decoded.CDNFileId)
 	if err != nil {
 		status := http.StatusNotFound
 		msg := "File record not found"
@@ -40,6 +40,15 @@ func DownloadHandler(w http.ResponseWriter, r *http.Request) {
 			msg = err.Error()
 		}
 		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		return
+	}
+
+	if CDNfile.DeletedAt.Valid {
+		response.JSON(w, http.StatusGone, map[string]interface{}{
+			"message": "This file has been deleted",
+			"reason":  CDNfile.DeleteReason,
+			"status":  http.StatusGone,
+		})
 		return
 	}
 
@@ -227,11 +236,148 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, http.StatusAccepted, finalResponse)
 }
 
+func FileInfoHandler(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if token == "" {
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": http.StatusUnauthorized})
+		return
+	}
+
+	decoded, err := CheckGetInfoToken(token)
+	if err != nil {
+		status := http.StatusUnauthorized
+		msg := "Invalid token"
+		if env.IsDev() {
+			msg = err.Error()
+		}
+		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		return
+	}
+
+	CDNfile, err := db.GetCDNUnscopedByID(decoded.CDNFileId)
+	if err != nil {
+		status := http.StatusNotFound
+		msg := "File record not found"
+		if env.IsDev() {
+			msg = err.Error()
+		}
+		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		return
+	}
+
+	allFields := map[string]interface{}{
+		"id":            CDNfile.ID,
+		"downloads":     CDNfile.DnCount,
+		"object_id":     CDNfile.ObjectID,
+		"user_id":       CDNfile.UserID,
+		"mimetype":      CDNfile.Mimetype,
+		"size":          CDNfile.Size,
+		"original_name": CDNfile.OriginalName,
+		"visibility":    CDNfile.Visibility,
+		"created_at":    CDNfile.CreatedAt,
+		"deleted_at":    CDNfile.DeletedAt,
+		"delete_reason": CDNfile.DeleteReason,
+		"path":          CDNfile.StoragePath,
+	}
+
+	filteredInfo := make(map[string]interface{})
+
+	if decoded.Send != "" {
+		requestedFields := strings.Split(decoded.Send, ";")
+		for _, field := range requestedFields {
+			field = strings.TrimSpace(field)
+			if val, ok := allFields[field]; ok {
+				filteredInfo[field] = val
+			}
+
+		}
+	} else {
+		// recreating to avoid pointer/reference just in case
+		for k, v := range allFields {
+			filteredInfo[k] = v
+		}
+	}
+
+	if CDNfile.DeletedAt.Valid {
+		delete(filteredInfo, "path")
+	} else {
+		delete(filteredInfo, "deleted_at")
+		delete(filteredInfo, "delete_reason")
+	}
+
+	if CDNfile.Visibility == "private" {
+		delete(filteredInfo, "path")
+	}
+
+	response.JSON(w, http.StatusOK, map[string]interface{}{"message": "ok", "status": http.StatusOK, "info": filteredInfo})
+}
+
+func DeleteFileHandler(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if token == "" {
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": http.StatusUnauthorized})
+		return
+	}
+
+	decoded, err := CheckDeleteToken(token)
+	if err != nil {
+		status := http.StatusUnauthorized
+		msg := "Invalid token"
+		if env.IsDev() {
+			msg = err.Error()
+		}
+		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		return
+	}
+
+	CDNfile, err := db.GetCDNByID(decoded.CDNFileId)
+	if err != nil {
+		status := http.StatusNotFound
+		msg := "File record not found"
+		if env.IsDev() {
+			msg = err.Error()
+		}
+		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		return
+	}
+
+	if _, err := os.Stat(CDNfile.StoragePath); os.IsNotExist(err) {
+		response.JSON(w, http.StatusNotFound, map[string]interface{}{"message": "Physical file not found", "status": http.StatusNotFound})
+		return
+	}
+
+	err = db.DeleteFile(CDNfile.ID, decoded.Reason)
+	if err != nil {
+		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "DB deletion failed", "status": 500})
+		return
+	}
+
+	err = cas.DeleteFromDisk(CDNfile.StoragePath)
+	if err != nil {
+		fmt.Printf("Warning: physical file not deleted: %v\n", err)
+	}
+
+	response.JSON(w, http.StatusOK, map[string]interface{}{
+		"message": "File and all its duplicates deleted successfully; Reason appended",
+		"status":  http.StatusOK,
+	})
+}
+
 var Routes = []types.RouteOptions{
 	{
 		Method:  "GET",
 		Path:    "/cdn/download",
 		Handler: DownloadHandler,
+	},
+	{
+		Method:  "GET",
+		Path:    "/cdn/info",
+		Handler: FileInfoHandler,
+	},
+	{
+		Method:  "DELETE",
+		Path:    "/cdn/delete",
+		Handler: DeleteFileHandler,
 	},
 	{
 		Method:  "POST",
