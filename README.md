@@ -10,8 +10,8 @@ Originally attached to [LunaStore](https://git.myslivets.com/myslivets/project-l
 This project is portable and can be used in your projects as a somewhat alternative to S3 Buckets.
 
 # Available modules
-- CDN (lunaspire.cdn) (in development) - a fast microservice for sending/receiving files for huge number of users
-- Notifications (lunaspire.notifications) (planned) - notifications for your website, built on **Redis Sessions**, which allows you to work with large user flows
+- CDN (lunaspire.cdn) (done) - a fast microservice for sending/receiving files for huge number of users
+- Notifications (lunaspire.notifications) (done) - notifications for your website, built on **Redis Sessions**, which allows you to work with large user flows
 - Analytics (lunaspire.analytics) (planned) - analytical engine for your project, easily integratable to existing analytics websites like [Umami](https://umami.is/)
 
 **If you'd like to contribute to the project or become a developer, please email us at** questions@myslivets.com
