@@ -14,7 +14,7 @@ const (
 
 type GetTokenClaims struct {
 	Type   string `json:"type"`
-	UserID int64  `json:"user"`
+	UserID int64  `json:"user_id"`
 	jwt.StandardClaims
 }
 
@@ -22,7 +22,7 @@ type SendTokenClaims struct {
 	Type    string   `json:"type"`
 	Title   string   `json:"title"`
 	Content string   `json:"content"`
-	UserID  int64    `json:"user"`
+	UserID  int64    `json:"user_id"`
 	Meta    gdt.JSON `json:"meta"`
 	jwt.StandardClaims
 }
@@ -32,7 +32,7 @@ func (c *GetTokenClaims) Validate() error {
 		return fmt.Errorf("token type is missing")
 	}
 	if c.UserID == 0 {
-		return fmt.Errorf("user is missing or zero")
+		return fmt.Errorf("user_id is missing or zero")
 	}
 	return nil
 }
@@ -59,7 +59,7 @@ func (c *SendTokenClaims) Validate() error {
 		return fmt.Errorf("token type is missing")
 	}
 	if c.UserID == 0 {
-		return fmt.Errorf("user is missing or zero")
+		return fmt.Errorf("user_id is missing or zero")
 	}
 	if c.Title == "" || c.Content == "" {
 		return fmt.Errorf("title or content is missing")

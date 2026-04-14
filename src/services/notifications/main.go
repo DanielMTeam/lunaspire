@@ -65,6 +65,7 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	claims, err := CheckGetToken(tokenString)
+
 	if err != nil {
 		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
 			"message": "Unauthorized: " + err.Error(),
@@ -113,7 +114,6 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 	err = json.Unmarshal([]byte(payloadRaw), &notification)
 	if err != nil {
 		log.Printf("Unmarshal error for user %s: %v", userIDStr, err)
-		// Если в Redis лежат битые данные, можно вернуть ошибку или сырую строку
 		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
 			"message": "Data corruption error",
 			"status":  http.StatusInternalServerError,
@@ -193,13 +193,37 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	db.MarkAllAsViewed(claims.UserID)
-
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"status":       "ok",
 		"total":        total_notifies,
 		"total_unread": total_unreads,
 		"data":         notifies,
+	})
+}
+
+func ReadMarkHandler(w http.ResponseWriter, r *http.Request) {
+	tokenString := r.URL.Query().Get("token")
+	if tokenString == "" {
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
+			"message": "token is required",
+			"status":  http.StatusUnauthorized,
+		})
+		return
+	}
+
+	claims, err := CheckGetToken(tokenString)
+	if err != nil {
+		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
+			"message": "Unauthorized: " + err.Error(),
+			"status":  http.StatusUnauthorized,
+		})
+		return
+	}
+
+	db.MarkAllAsViewed(claims.UserID)
+
+	response.JSON(w, http.StatusOK, map[string]interface{}{
+		"status": "ok",
 	})
 }
 
@@ -218,5 +242,10 @@ var Routes = []types.RouteOptions{
 		Method:  "GET",
 		Path:    "/notifications/list",
 		Handler: ListNotificationsHandler,
+	},
+	{
+		Method:  "POST",
+		Path:    "/notifications/read-mark",
+		Handler: ReadMarkHandler,
 	},
 }
