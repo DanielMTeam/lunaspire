@@ -283,6 +283,7 @@ func BatchFileInfoHandler(w http.ResponseWriter, r *http.Request) {
 			"deleted_at":    file.DeletedAt,
 			"delete_reason": file.DeleteReason,
 			"path":          file.StoragePath,
+			"hash":          file.Filehash,
 		}
 
 		filtered := make(map[string]interface{})
