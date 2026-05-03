@@ -64,8 +64,8 @@ func main() {
 	srv := &http.Server{
 		Addr:         ":" + port,
 		Handler:      r,
-		ReadTimeout:  300000,
-		WriteTimeout: 300000,
+		ReadTimeout:  300 * time.Second,
+		WriteTimeout: 300 * time.Second,
 	}
 
 	log.Printf("Server started at http://localhost%s", srv.Addr)
