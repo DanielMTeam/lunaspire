@@ -253,7 +253,45 @@ func BatchFileInfoHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	files, err := db.GetCDNUnscopedByIDs(decoded.CDNFileIds)
+	if decoded.SearchField == "" || len(decoded.SearchValues) == 0 {
+		response.JSON(w, http.StatusOK, map[string]interface{}{"message": "ok", "status": 200, "info": []interface{}{}})
+		return
+	}
+
+	allowedSearchFields := map[string]string{
+		"id":            "id",
+		"filehash":      "filehash",
+		"object_id":     "object_id",
+		"user_id":       "user_id",
+		"original_name": "original_name",
+		"mimetype":      "mimetype",
+	}
+
+	dbColumn, allowed := allowedSearchFields[strings.TrimSpace(decoded.SearchField)]
+	if !allowed {
+		response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "Searching by this field is not allowed", "status": 400})
+		return
+	}
+
+	var queryValues interface{}
+
+	if dbColumn == "id" {
+		var uintIDs []uint
+		for _, val := range decoded.SearchValues {
+			if id, err := strconv.ParseUint(strings.TrimSpace(val), 10, 64); err == nil {
+				uintIDs = append(uintIDs, uint(id))
+			}
+		}
+		if len(uintIDs) == 0 {
+			response.JSON(w, http.StatusOK, map[string]interface{}{"message": "ok", "status": 200, "info": []interface{}{}})
+			return
+		}
+		queryValues = uintIDs
+	} else {
+		queryValues = decoded.SearchValues
+	}
+
+	files, err := db.GetCDNUnscopedByField(dbColumn, queryValues)
 	if err != nil {
 		msg := "Error fetching records"
 		if env.IsDev() {

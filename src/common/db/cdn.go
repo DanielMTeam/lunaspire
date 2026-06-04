@@ -57,11 +57,10 @@ func GetCDNByIDs(ids []uint) ([]LunaspireCDN, error) {
 	return files, nil
 }
 
-func GetCDNUnscopedByIDs(ids []uint) ([]LunaspireCDN, error) {
+func GetCDNUnscopedByField(column string, values interface{}) ([]LunaspireCDN, error) {
 	var files []LunaspireCDN
 
-	result := DB.Unscoped().Find(&files, ids)
-
+	result := DB.Unscoped().Where(column+" IN ?", values).Find(&files)
 	if result.Error != nil {
 		return nil, result.Error
 	}
