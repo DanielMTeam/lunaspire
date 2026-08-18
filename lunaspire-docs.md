@@ -192,6 +192,26 @@ Response:
 }
 ```
 
+## IMAGES
+
+### GET /img/{hash}@{width}x{height}.{ext}
+
+Dynamic image resizing endpoint with disk caching for public files.
+
+Parameters:
+- `hash`: SHA-256 hash of the public image file.
+- `width`: Desired width in pixels (0..4096). Set `0` for proportional auto-scaling based on `height`.
+- `height`: Desired height in pixels (0..4096). Set `0` for proportional auto-scaling based on `width`.
+- `ext`: File format extension (e.g. `jpg`, `png`).
+
+Notes:
+- At least one dimension (`width` or `height`) must be greater than `0`.
+- Only accessible for public, active files (`visibility = "public"`). Private files return `404 Not Found`.
+- Resized images are cached on disk at `public/cache/{shard1}/{shard2}/{hash}_{width}x{height}.{ext}`.
+
+Example:
+`GET /img/a1b2c3d4e5f6...7890@300x0.jpg`
+
 ## Notifications
 
 ### PUT: /notifications/send

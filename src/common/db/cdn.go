@@ -80,6 +80,18 @@ func GetCDNByFingerprint(fingerprint string) (*LunaspireCDN, error) {
 	return &file, nil
 }
 
+func GetPublicCDNByHash(hash string) (*LunaspireCDN, error) {
+	var file LunaspireCDN
+
+	result := DB.Where("filehash = ? AND visibility = ?", hash, "public").First(&file)
+
+	if result.Error != nil {
+		return nil, result.Error
+	}
+
+	return &file, nil
+}
+
 func CreateCDN(cdn *LunaspireCDN) (*LunaspireCDN, error) {
 	result := DB.Where(LunaspireCDN{Filehash: cdn.Filehash}).FirstOrCreate(cdn)
 
