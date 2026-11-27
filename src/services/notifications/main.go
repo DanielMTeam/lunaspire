@@ -128,21 +128,8 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
-	tokenString := r.URL.Query().Get("token")
-	if tokenString == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "token is required",
-			"status":  http.StatusUnauthorized,
-		})
-		return
-	}
-
-	claims, err := CheckGetToken(tokenString)
-	if err != nil {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "Unauthorized: " + err.Error(),
-			"status":  http.StatusUnauthorized,
-		})
+	userID, ok := inboxUser(w, r)
+	if !ok {
 		return
 	}
 
@@ -172,10 +159,10 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	total_notifies, total_unreads, err := db.GetTotalNotifications(claims.UserID)
+	total_notifies, total_unreads, err := db.GetTotalNotifications(userID)
 
 	if err != nil {
-		log.Printf("Database error for user %d: %v", claims.UserID, err)
+		log.Printf("Database error for user %d: %v", userID, err)
 		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
 			"message": "Internal Server Error",
 			"status":  http.StatusInternalServerError,
@@ -183,9 +170,9 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	notifies, err := db.GetUserNotifications(claims.UserID, pageInt, limitInt)
+	notifies, err := db.GetUserNotifications(userID, pageInt, limitInt)
 	if err != nil {
-		log.Printf("Database error for user %d: %v", claims.UserID, err)
+		log.Printf("Database error for user %d: %v", userID, err)
 		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
 			"message": "Internal Server Error",
 			"status":  http.StatusInternalServerError,
@@ -202,25 +189,12 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func ReadMarkHandler(w http.ResponseWriter, r *http.Request) {
-	tokenString := r.URL.Query().Get("token")
-	if tokenString == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "token is required",
-			"status":  http.StatusUnauthorized,
-		})
+	userID, ok := inboxUser(w, r)
+	if !ok {
 		return
 	}
 
-	claims, err := CheckGetToken(tokenString)
-	if err != nil {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "Unauthorized: " + err.Error(),
-			"status":  http.StatusUnauthorized,
-		})
-		return
-	}
-
-	if err := db.MarkAllAsViewed(claims.UserID); err != nil {
+	if err := db.MarkAllAsViewed(userID); err != nil {
 		log.Printf("Database error marking notifications read: %v", err)
 		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
 			"message": "Internal Server Error",
@@ -246,13 +220,15 @@ var Routes = []types.RouteOptions{
 		Handler: LongPollingHandler,
 	},
 	{
-		Method:  "GET",
-		Path:    "/notifications/list",
-		Handler: ListNotificationsHandler,
+		Method:    "GET",
+		Path:      "/notifications/list",
+		Handler:   ListNotificationsHandler,
+		RateLimit: inboxRateLimit,
 	},
 	{
-		Method:  "POST",
-		Path:    "/notifications/read-mark",
-		Handler: ReadMarkHandler,
+		Method:    "POST",
+		Path:      "/notifications/read-mark",
+		Handler:   ReadMarkHandler,
+		RateLimit: inboxRateLimit,
 	},
 }

@@ -35,32 +35,33 @@ func RateLimit(next http.Handler) http.Handler {
 			return
 		}
 
-		mu.Lock()
-		if _, found := clients[ip]; !found {
-			limitStr := env.Get("RATE_LIMIT", "30")
-			limit, err := strconv.Atoi(limitStr)
-			if err != nil {
-				limit = 30 // fallback to 30;
-			}
-			clients[ip] = &client{
-				limiter: rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit),
-			}
+		if Allow(w, "ip:"+ip, "RATE_LIMIT") {
+			next.ServeHTTP(w, r)
 		}
-		clients[ip].lastSeen = time.Now()
-
-		if !clients[ip].limiter.Allow() {
-			mu.Unlock()
-			h := map[string]string{"Retry-After": "60"}
-			response.JSON(w, http.StatusTooManyRequests, map[string]interface{}{
-				"error":  "Too many requests",
-				"status": http.StatusTooManyRequests,
-			}, h)
-			return
-		}
-		mu.Unlock()
-
-		next.ServeHTTP(w, r)
 	})
+}
+
+func Allow(w http.ResponseWriter, key, setting string) bool {
+	mu.Lock()
+	entry := clients[key]
+	if entry == nil {
+		limit, err := strconv.Atoi(env.Get(setting, "30"))
+		if err != nil || limit <= 0 {
+			limit = 30
+		}
+		entry = &client{limiter: rate.NewLimiter(rate.Every(time.Minute/time.Duration(limit)), limit)}
+		clients[key] = entry
+	}
+	entry.lastSeen = time.Now()
+	allowed := entry.limiter.Allow()
+	mu.Unlock()
+	if !allowed {
+		response.JSON(w, http.StatusTooManyRequests, map[string]interface{}{
+			"error":  "Too many requests",
+			"status": http.StatusTooManyRequests,
+		}, map[string]string{"Retry-After": "60"})
+	}
+	return allowed
 }
 
 func cleanupClients() {
