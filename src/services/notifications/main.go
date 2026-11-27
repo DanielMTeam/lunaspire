@@ -220,7 +220,14 @@ func ReadMarkHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	db.MarkAllAsViewed(claims.UserID)
+	if err := db.MarkAllAsViewed(claims.UserID); err != nil {
+		log.Printf("Database error marking notifications read: %v", err)
+		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"message": "Internal Server Error",
+			"status":  http.StatusInternalServerError,
+		})
+		return
+	}
 
 	response.JSON(w, http.StatusOK, map[string]interface{}{
 		"status": "ok",
