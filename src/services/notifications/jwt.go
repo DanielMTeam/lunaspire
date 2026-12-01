@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	TypeGet  = "notify-get"
-	TypeSend = "notify-send"
+	TypeGet     = "notify-get"
+	TypeSend    = "notify-send"
+	TypeService = "notify-service"
 )
 
 type GetTokenClaims struct {
@@ -38,12 +39,16 @@ func (c *GetTokenClaims) Validate() error {
 }
 
 func CheckGetToken(tokenString string) (*GetTokenClaims, error) {
+	return checkInboxToken(tokenString, TypeGet)
+}
+
+func checkInboxToken(tokenString, tokenType string) (*GetTokenClaims, error) {
 	claims := &GetTokenClaims{}
 	token, err := jwt.ParseToken(tokenString, claims)
 	if err != nil {
 		return nil, err
 	}
-	if !token.Valid || claims.Type != TypeGet {
+	if !token.Valid || claims.Type != tokenType || (tokenType == TypeService && claims.ExpiresAt == nil) {
 		return nil, jwt.InvalidTokenError
 	}
 

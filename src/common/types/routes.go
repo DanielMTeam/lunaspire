@@ -10,5 +10,6 @@ type RouteOptions struct {
 	Method      string
 	Path        string
 	Middlewares []Middleware
+	RateLimit   Middleware
 	Handler     http.HandlerFunc
 }

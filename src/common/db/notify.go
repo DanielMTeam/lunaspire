@@ -40,7 +40,7 @@ func GetUserNotifications(userID int64, page int, pageSize int) ([]Notification,
 	offset := (page - 1) * pageSize
 
 	result := DB.Where("user_id = ?", userID).
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Limit(pageSize).
 		Offset(offset).
 		Find(&notifications)

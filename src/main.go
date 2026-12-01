@@ -41,8 +41,6 @@ func main() {
 
 	// Microservices
 	r.Group(func(r chi.Router) {
-		r.Use(ratelimit.RateLimit)
-
 		for _, route := range services.AllRoutes {
 			var finalHandler http.Handler = route.Handler
 
@@ -50,6 +48,11 @@ func main() {
 				finalHandler = route.Middlewares[i](finalHandler)
 			}
 
+			limit := route.RateLimit
+			if limit == nil {
+				limit = ratelimit.RateLimit
+			}
+			finalHandler = limit(finalHandler)
 			r.Method(route.Method, route.Path, finalHandler)
 		}
 	})
