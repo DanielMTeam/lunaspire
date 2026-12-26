@@ -1,19 +1,38 @@
 package dev
 
 import (
+	"crypto/subtle"
 	"encoding/json"
+	"net"
+	"net/http"
+	"time"
+
+	"lunaspire/src/common/env"
 	"lunaspire/src/common/jwt"
 	"lunaspire/src/common/response"
 	"lunaspire/src/common/types"
-	"time"
-
-	"net"
-	"net/http"
 
 	BaseJWT "github.com/golang-jwt/jwt/v5"
 )
 
 func SignJWT(w http.ResponseWriter, r *http.Request) {
+	// block proxied requests so a local reverse proxy doesn't look like localhost
+	if r.Header.Get("X-Forwarded-For") != "" ||
+		r.Header.Get("Forwarded") != "" ||
+		r.Header.Get("X-Real-IP") != "" ||
+		r.Header.Get("CF-Connecting-IP") != "" {
+		response.JSON(w, http.StatusForbidden, map[string]interface{}{"error": "Forbidden: direct localhost access only"})
+		return
+	}
+
+	if devSecret := env.Get("DEV_JWT_SECRET", ""); devSecret != "" {
+		provided := r.Header.Get("X-Dev-Secret")
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(devSecret)) != 1 {
+			response.JSON(w, http.StatusForbidden, map[string]interface{}{"error": "Forbidden: invalid dev secret"})
+			return
+		}
+	}
+
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
@@ -24,15 +43,14 @@ func SignJWT(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	defer r.Body.Close()
+
 	var incomingClaims BaseJWT.MapClaims
-
-	err = json.NewDecoder(r.Body).Decode(&incomingClaims)
-
-	if err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&incomingClaims); err != nil {
 		response.JSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Invalid JSON body", "code": err.Error()})
 		return
 	}
-	defer r.Body.Close()
 
 	if _, ok := incomingClaims["iat"]; !ok {
 		incomingClaims["iat"] = time.Now().Unix()
@@ -43,7 +61,6 @@ func SignJWT(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tokenString, err := jwt.SignToken(incomingClaims)
-
 	if err != nil {
 		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
 		return

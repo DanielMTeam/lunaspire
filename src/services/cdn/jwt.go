@@ -1,6 +1,9 @@
 package cdn
 
 import (
+	"time"
+
+	baseJWT "github.com/golang-jwt/jwt/v5"
 	"lunaspire/src/common/jwt"
 )
 
@@ -10,6 +13,8 @@ const (
 	TypeGetInfo  = "cdn-info"
 	TypeUpload   = "cdn-upload"
 	TypeConfirm  = "cdn-confirm"
+
+	confirmTokenTTL = time.Hour
 )
 
 type DownloadTokenClaims struct {
@@ -67,7 +72,7 @@ func CheckDownloadToken(tokenString string) (*DownloadTokenClaims, error) {
 		return nil, err
 	}
 	if !token.Valid || claims.Type != TypeDownload {
-		return nil, jwt.InvalidTokenError
+		return nil, jwt.ErrInvalidToken
 	}
 
 	return claims, nil
@@ -80,7 +85,7 @@ func CheckGetInfoToken(tokenString string) (*GetInfoTokenClaims, error) {
 		return nil, err
 	}
 	if !token.Valid || claims.Type != TypeGetInfo {
-		return nil, jwt.InvalidTokenError
+		return nil, jwt.ErrInvalidToken
 	}
 
 	return claims, nil
@@ -93,7 +98,7 @@ func CheckDeleteToken(tokenString string) (*DeleteFileTokenClaims, error) {
 		return nil, err
 	}
 	if !token.Valid || claims.Type != TypeDelete {
-		return nil, jwt.InvalidTokenError
+		return nil, jwt.ErrInvalidToken
 	}
 
 	return claims, nil
@@ -106,13 +111,26 @@ func CheckUploadToken(tokenString string) (*UploadTokenClaims, error) {
 		return nil, err
 	}
 	if !token.Valid || claims.Type != TypeUpload {
-		return nil, jwt.InvalidTokenError
+		return nil, jwt.ErrInvalidToken
 	}
 
 	return claims, nil
 }
 
 func SignUploadConfirmationToken(claims *UploadConfirmationTokenClaims) (string, error) {
+	now := time.Now()
 	claims.Type = TypeConfirm
+	if claims.IssuedAt == nil {
+		claims.IssuedAt = baseJWT.NewNumericDate(now)
+	}
+	if claims.ExpiresAt == nil {
+		claims.ExpiresAt = baseJWT.NewNumericDate(now.Add(confirmTokenTTL))
+	}
+	if claims.Issuer == "" && jwt.Issuer() != "" {
+		claims.Issuer = jwt.Issuer()
+	}
+	if len(claims.Audience) == 0 && jwt.Audience() != "" {
+		claims.Audience = baseJWT.ClaimStrings{jwt.Audience()}
+	}
 	return jwt.SignToken(claims)
 }

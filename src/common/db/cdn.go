@@ -18,9 +18,16 @@ type LunaspireCDN struct {
 	CreatedAt        time.Time      `gorm:"column:created_at"`
 	DeletedAt        gorm.DeletedAt `gorm:"column:deleted_at;index"`
 	DeleteReason     string         `gorm:"column:delete_reason"`
-	StoragePath      string         `gorm:"column:storage_path"`
-	Filehash         string         `gorm:"column:filehash"`
-	TokenFingerprint string         `gorm:"column:token_fingerprint"`
+	StoragePath      string         `gorm:"column:storage_path;index"`
+	Filehash         string         `gorm:"column:filehash;index"`
+	TokenFingerprint string         `gorm:"column:token_fingerprint;uniqueIndex"`
+}
+
+type DeleteResult struct {
+	DeleteBlob  bool
+	DeleteCache bool
+	StoragePath string
+	Filehash    string
 }
 
 func GetCDNByID(id uint) (*LunaspireCDN, error) {
@@ -71,7 +78,8 @@ func GetCDNUnscopedByField(column string, values interface{}) ([]LunaspireCDN, e
 func GetCDNByFingerprint(fingerprint string) (*LunaspireCDN, error) {
 	var file LunaspireCDN
 
-	result := DB.Where("token_fingerprint = ?", fingerprint).First(&file)
+	// unscoped so tokens from deleted uploads can't be replayed
+	result := DB.Unscoped().Where("token_fingerprint = ?", fingerprint).First(&file)
 
 	if result.Error != nil {
 		return nil, result.Error
@@ -92,34 +100,62 @@ func GetPublicCDNByHash(hash string) (*LunaspireCDN, error) {
 	return &file, nil
 }
 
+// always insert a new row per upload; dedup happens on disk only
 func CreateCDN(cdn *LunaspireCDN) (*LunaspireCDN, error) {
-	result := DB.Where(LunaspireCDN{Filehash: cdn.Filehash}).FirstOrCreate(cdn)
-
-	if result.Error != nil {
-		return nil, result.Error
+	if err := DB.Create(cdn).Error; err != nil {
+		return nil, err
 	}
-
 	return cdn, nil
 }
 
-func DeleteFile(id uint, reason string) error {
-	var target LunaspireCDN
-	if err := DB.Select("filehash").First(&target, id).Error; err != nil {
-		return err
-	}
+// soft-deletes one row and checks if the blob/cache still have live refs
+func DeleteFile(id uint, reason string) (DeleteResult, error) {
+	var res DeleteResult
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var target LunaspireCDN
+		if txErr := tx.First(&target, id).Error; txErr != nil {
+			return txErr
+		}
+		res.StoragePath = target.StoragePath
+		res.Filehash = target.Filehash
 
-	return DB.Transaction(func(tx *gorm.DB) error {
-		err := tx.Model(&LunaspireCDN{}).
-			Where("filehash = ?", target.Filehash).
-			Update("delete_reason", reason).Error
-		if err != nil {
-			return err
+		if txErr := tx.Model(&LunaspireCDN{}).
+			Where("id = ?", target.ID).
+			Update("delete_reason", reason).Error; txErr != nil {
+			return txErr
 		}
 
-		err = tx.Where("filehash = ?", target.Filehash).Delete(&LunaspireCDN{}).Error
+		if txErr := tx.Where("id = ?", target.ID).Delete(&LunaspireCDN{}).Error; txErr != nil {
+			return txErr
+		}
 
-		return err
+		var pathRefs int64
+		if txErr := tx.Model(&LunaspireCDN{}).
+			Where("storage_path = ?", res.StoragePath).
+			Count(&pathRefs).Error; txErr != nil {
+			return txErr
+		}
+		res.DeleteBlob = pathRefs == 0
+
+		if target.Visibility == "public" {
+			var publicRefs int64
+			if txErr := tx.Model(&LunaspireCDN{}).
+				Where("filehash = ? AND visibility = ?", res.Filehash, "public").
+				Count(&publicRefs).Error; txErr != nil {
+				return txErr
+			}
+			res.DeleteCache = publicRefs == 0
+		}
+
+		return nil
 	})
+	return res, err
+}
+
+func CountLiveRefsByStoragePath(storagePath string) (int64, error) {
+	var count int64
+	err := DB.Model(&LunaspireCDN{}).Where("storage_path = ?", storagePath).Count(&count).Error
+	return count, err
 }
 
 func IncrementDNCount(id uint) error {

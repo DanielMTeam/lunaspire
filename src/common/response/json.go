@@ -3,6 +3,8 @@ package response
 import (
 	"encoding/json"
 	"net/http"
+
+	"lunaspire/src/common/env"
 )
 
 type Header map[string]string
@@ -24,4 +26,19 @@ func JSON(w http.ResponseWriter, status int, data interface{}, extraHeaders ...H
 
 	w.WriteHeader(status)
 	w.Write(jsonData)
+}
+
+func Error(w http.ResponseWriter, status int, msg string) {
+	JSON(w, status, map[string]interface{}{
+		"message": msg,
+		"status":  status,
+	})
+}
+
+func DevError(w http.ResponseWriter, status int, prodMsg string, err error) {
+	msg := prodMsg
+	if env.IsDev() && err != nil {
+		msg = err.Error()
+	}
+	Error(w, status, msg)
 }
