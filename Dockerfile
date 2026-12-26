@@ -9,17 +9,19 @@ COPY . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build -o /main ./src
 
-FROM alpine:latest
+FROM alpine:3.21
 
-RUN apk --no-cache add curl ca-certificates tzdata
+RUN apk --no-cache add curl ca-certificates tzdata && \
+    adduser -D -u 10001 appuser
 
-WORKDIR /root/
+WORKDIR /app
 
 COPY --from=builder /main .
-
 COPY --from=builder /app/public ./public
 
-RUN mkdir -p storage
+RUN mkdir -p storage public/cache && chown -R appuser:appuser /app
+
+USER appuser
 
 EXPOSE 8080
 

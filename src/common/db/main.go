@@ -6,6 +6,7 @@ import (
 
 	"lunaspire/src/common/env"
 
+	"github.com/jackc/pgx/v5"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -33,17 +34,21 @@ func init() {
 	}
 
 	var exists int
-	dbSystem.Raw("SELECT 1 FROM pg_database WHERE datname = ?", name).Scan(&exists)
+	if err := dbSystem.Raw("SELECT 1 FROM pg_database WHERE datname = ?", name).Scan(&exists).Error; err != nil {
+		log.Fatalf("Failed to check database existence: %v", err)
+	}
 	if exists == 0 {
-		err = dbSystem.Exec(fmt.Sprintf("CREATE DATABASE %s", name)).Error
-		if err != nil {
+		quotedName := pgx.Identifier{name}.Sanitize()
+		if err := dbSystem.Exec(fmt.Sprintf("CREATE DATABASE %s", quotedName)).Error; err != nil {
 			log.Fatalf("Failed to create database: %v", err)
 		}
 		fmt.Printf("Database %s created successfully\n", name)
 	}
 
-	sqlDB, _ := dbSystem.DB()
-	sqlDB.Close()
+	sqlDB, err := dbSystem.DB()
+	if err == nil {
+		_ = sqlDB.Close()
+	}
 
 	dsn := fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%s sslmode=%s",
 		host, user, pass, name, port, ssl)

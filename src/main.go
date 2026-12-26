@@ -3,11 +3,14 @@ package main
 import (
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"lunaspire/src/common/env" // Should be imported before any other package that uses env.Get to ensure environment variables are loaded.
 
+	"lunaspire/src/common/cas"
 	_ "lunaspire/src/common/db"
 	"lunaspire/src/common/ratelimit"
 	"lunaspire/src/services"
@@ -15,6 +18,27 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/cors"
 )
+
+type noDirListingFS struct {
+	fs http.FileSystem
+}
+
+func (n noDirListingFS) Open(name string) (http.File, error) {
+	f, err := n.fs.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	stat, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if stat.IsDir() {
+		_ = f.Close()
+		return nil, os.ErrNotExist
+	}
+	return f, nil
+}
 
 func main() {
 	port := env.Get("PORT", "8080")
@@ -35,8 +59,8 @@ func main() {
 		MaxAge:           300,
 	}))
 
-	// Static files
-	filesDir := http.Dir("./public")
+	// static files (no dir listings, sandbox anything that isn't an image)
+	filesDir := noDirListingFS{fs: http.Dir("./public")}
 	FileServer(r, "/public", filesDir)
 
 	// Microservices
@@ -65,10 +89,12 @@ func main() {
 	})
 
 	srv := &http.Server{
-		Addr:         ":" + port,
-		Handler:      r,
-		ReadTimeout:  300 * time.Second,
-		WriteTimeout: 300 * time.Second,
+		Addr:              ":" + port,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       300 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// no global WriteTimeout so slow downloads aren't cut off at 300s
 	}
 
 	log.Printf("Server started at http://localhost%s", srv.Addr)
@@ -92,6 +118,12 @@ func FileServer(r chi.Router, path string, root http.FileSystem) {
 	r.Get(path, func(w http.ResponseWriter, r *http.Request) {
 		rctx := chi.RouteContext(r.Context())
 		pathPrefix := strings.TrimSuffix(rctx.RoutePattern(), "/*")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		ext := strings.ToLower(filepath.Ext(r.URL.Path))
+		if !cas.IsSafePublicImageExt(ext) {
+			w.Header().Set("Content-Security-Policy", "sandbox")
+			w.Header().Set("Content-Disposition", "attachment")
+		}
 		fs := http.StripPrefix(pathPrefix, http.FileServer(root))
 		fs.ServeHTTP(w, r)
 	})

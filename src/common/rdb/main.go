@@ -12,9 +12,22 @@ import (
 )
 
 var (
-	Client *redis.Client
-	Ctx    = context.Background()
+	Client         *redis.Client
+	LongPollClient *redis.Client
+	Ctx            = context.Background()
 )
+
+func newRedisClient(addr, pass string, db int, readTimeout time.Duration) *redis.Client {
+	return redis.NewClient(&redis.Options{
+		Addr:         addr,
+		Password:     pass,
+		DB:           db,
+		DialTimeout:  5 * time.Second,
+		ReadTimeout:  readTimeout,
+		WriteTimeout: 3 * time.Second,
+		PoolTimeout:  5 * time.Second,
+	})
+}
 
 func init() {
 	addr := env.Get("REDIS_ADDR", "localhost:6379")
@@ -25,15 +38,9 @@ func init() {
 		db = 0
 	}
 
-	Client = redis.NewClient(&redis.Options{
-		Addr:     addr,
-		Password: pass,
-		DB:       db,
-
-		DialTimeout:  5 * time.Second,
-		ReadTimeout:  3 * time.Second,
-		WriteTimeout: 3 * time.Second,
-	})
+	Client = newRedisClient(addr, pass, db, 3*time.Second)
+	// separate client so blocking BLPOP calls don't starve push traffic
+	LongPollClient = newRedisClient(addr, pass, db, 70*time.Second)
 
 	// Проверяем соединение сразу при старте
 	_, err = Client.Ping(Ctx).Result()

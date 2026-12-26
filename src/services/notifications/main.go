@@ -1,33 +1,44 @@
 package notifications
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log"
-	"lunaspire/src/common/db"
-	"lunaspire/src/common/rdb"
-	"lunaspire/src/common/response"
-	"lunaspire/src/common/types"
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
+
+	"lunaspire/src/common/db"
+	"lunaspire/src/common/env"
+	"lunaspire/src/common/jwt"
+	"lunaspire/src/common/rdb"
+	"lunaspire/src/common/response"
+	"lunaspire/src/common/types"
 )
 
+const maxNotificationTitleRunes = 255
+
 func AcceptNotificationHandler(w http.ResponseWriter, r *http.Request) {
-	tokenString := r.URL.Query().Get("token")
+	tokenString := jwt.ExtractToken(r)
 	if tokenString == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "token is required",
-			"status":  http.StatusUnauthorized,
-		})
+		response.Error(w, http.StatusUnauthorized, "token is required")
 		return
 	}
 
 	claims, err := CheckSendToken(tokenString)
 	if err != nil {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "Unauthorized: " + err.Error(),
-			"status":  http.StatusUnauthorized,
-		})
+		msg := "Unauthorized"
+		if env.IsDev() {
+			msg = "Unauthorized: " + err.Error()
+		}
+		response.Error(w, http.StatusUnauthorized, msg)
+		return
+	}
+
+	if utf8.RuneCountInString(claims.Title) > maxNotificationTitleRunes {
+		response.Error(w, http.StatusBadRequest, "Notification title exceeds maximum length of 255 characters")
 		return
 	}
 
@@ -41,10 +52,7 @@ func AcceptNotificationHandler(w http.ResponseWriter, r *http.Request) {
 	createdNotif, err := db.CreateNotification(notif)
 	if err != nil {
 		log.Printf("Failed to create notification: %v", err)
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"message": "Internal Server Error",
-			"status":  http.StatusInternalServerError,
-		})
+		response.Error(w, http.StatusInternalServerError, "Internal Server Error")
 		return
 	}
 
@@ -55,22 +63,19 @@ func AcceptNotificationHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
-	tokenString := r.URL.Query().Get("token")
+	tokenString := jwt.ExtractToken(r)
 	if tokenString == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "token is required",
-			"status":  http.StatusUnauthorized,
-		})
+		response.Error(w, http.StatusUnauthorized, "token is required")
 		return
 	}
 
 	claims, err := CheckGetToken(tokenString)
-
 	if err != nil {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "Unauthorized: " + err.Error(),
-			"status":  http.StatusUnauthorized,
-		})
+		msg := "Unauthorized"
+		if env.IsDev() {
+			msg = "Unauthorized: " + err.Error()
+		}
+		response.Error(w, http.StatusUnauthorized, msg)
 		return
 	}
 
@@ -81,31 +86,30 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 		waitTime = "30s"
 	}
 	wt, err := time.ParseDuration(waitTime)
-
-	if err != nil {
-		response.JSON(w, http.StatusBadRequest, map[string]interface{}{
-			"message": "Invalid wait time",
-			"status":  http.StatusBadRequest,
-		})
+	if err != nil || wt < rdb.MinWaitDuration || wt > rdb.MaxWaitDuration {
+		response.Error(w, http.StatusBadRequest, "Invalid wait time (allowed: 1s to 60s)")
 		return
 	}
 
-	payloadRaw, err := rdb.FetchNotification(userIDStr, wt)
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(wt + 10*time.Second))
 
+	payloadRaw, err := rdb.FetchNotification(r.Context(), userIDStr, wt)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		log.Printf("Redis error for user %s: %v", userIDStr, err)
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"message": "Internal Server Error",
-			"status":  http.StatusInternalServerError,
-		})
+		response.Error(w, http.StatusInternalServerError, "Internal Server Error")
 		return
 	}
 
 	if payloadRaw == "" {
-		response.JSON(w, http.StatusNoContent, map[string]interface{}{
-			"message": "No new notifications",
-			"status":  http.StatusNoContent,
-		})
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 
@@ -114,10 +118,7 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 	err = json.Unmarshal([]byte(payloadRaw), &notification)
 	if err != nil {
 		log.Printf("Unmarshal error for user %s: %v", userIDStr, err)
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"message": "Data corruption error",
-			"status":  http.StatusInternalServerError,
-		})
+		response.Error(w, http.StatusInternalServerError, "Data corruption error")
 		return
 	}
 
@@ -139,10 +140,7 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	pageInt, err := strconv.Atoi(page)
 	if err != nil || pageInt <= 0 {
-		response.JSON(w, http.StatusBadRequest, map[string]interface{}{
-			"message": "Invalid page value",
-			"status":  http.StatusBadRequest,
-		})
+		response.Error(w, http.StatusBadRequest, "Invalid page value")
 		return
 	}
 
@@ -152,31 +150,21 @@ func ListNotificationsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	limitInt, err := strconv.Atoi(limit)
 	if err != nil || limitInt <= 0 || limitInt > 100 {
-		response.JSON(w, http.StatusBadRequest, map[string]interface{}{
-			"message": "Invalid limit value",
-			"status":  http.StatusBadRequest,
-		})
+		response.Error(w, http.StatusBadRequest, "Invalid limit value")
 		return
 	}
 
 	total_notifies, total_unreads, err := db.GetTotalNotifications(userID)
-
 	if err != nil {
 		log.Printf("Database error for user %d: %v", userID, err)
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"message": "Internal Server Error",
-			"status":  http.StatusInternalServerError,
-		})
+		response.Error(w, http.StatusInternalServerError, "Internal Server Error")
 		return
 	}
 
 	notifies, err := db.GetUserNotifications(userID, pageInt, limitInt)
 	if err != nil {
 		log.Printf("Database error for user %d: %v", userID, err)
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"message": "Internal Server Error",
-			"status":  http.StatusInternalServerError,
-		})
+		response.Error(w, http.StatusInternalServerError, "Internal Server Error")
 		return
 	}
 
@@ -196,10 +184,7 @@ func ReadMarkHandler(w http.ResponseWriter, r *http.Request) {
 
 	if err := db.MarkAllAsViewed(userID); err != nil {
 		log.Printf("Database error marking notifications read: %v", err)
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"message": "Internal Server Error",
-			"status":  http.StatusInternalServerError,
-		})
+		response.Error(w, http.StatusInternalServerError, "Internal Server Error")
 		return
 	}
 

@@ -48,8 +48,8 @@ func checkInboxToken(tokenString, tokenType string) (*GetTokenClaims, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !token.Valid || claims.Type != tokenType || (tokenType == TypeService && claims.ExpiresAt == nil) {
-		return nil, jwt.InvalidTokenError
+	if !token.Valid || claims.Type != tokenType {
+		return nil, jwt.ErrInvalidToken
 	}
 
 	if err := claims.Validate(); err != nil {
@@ -79,7 +79,7 @@ func CheckSendToken(tokenString string) (*SendTokenClaims, error) {
 		return nil, err
 	}
 	if !token.Valid || claims.Type != TypeSend {
-		return nil, jwt.InvalidTokenError
+		return nil, jwt.ErrInvalidToken
 	}
 
 	if err := claims.Validate(); err != nil {

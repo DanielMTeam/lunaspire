@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	_ "image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
-	"lunaspire/src/common/cas"
 	"strings"
 
+	"lunaspire/src/common/cas"
+	"lunaspire/src/services/images"
+
 	"github.com/nfnt/resize"
+	_ "golang.org/x/image/webp"
 )
 
 func isMimeAllowed(mime string, fullPattern string) bool {
@@ -51,17 +55,13 @@ func ProcessImage(c *cas.CASFile, opts ImageOptionsClaims) error {
 		return fmt.Errorf("seek failed: %w", err)
 	}
 
-	config, format, err := image.DecodeConfig(c.Content)
+	config, _, err := image.DecodeConfig(c.Content)
 	if err != nil {
 		return fmt.Errorf("bad image header: %w", err)
 	}
 
-	// OOM fix
-	const maxSafeDimension = 5000
-	const maxPixels = 20_000_000
-
-	if config.Width > maxSafeDimension || config.Height > maxSafeDimension || (config.Width*config.Height) > maxPixels {
-		return fmt.Errorf("image too large: %dx%d, max acceptable pixels: %d", config.Width, config.Height, maxPixels)
+	if err := images.ValidateImageConfig(config); err != nil {
+		return err
 	}
 
 	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
@@ -73,13 +73,18 @@ func ProcessImage(c *cas.CASFile, opts ImageOptionsClaims) error {
 		return fmt.Errorf("image decode failed: %w", err)
 	}
 
-	uintW, uintH := uint(opts.MaxWidth), uint(opts.MaxHeight)
+	var uintW, uintH uint
+	if opts.MaxWidth > 0 {
+		uintW = uint(opts.MaxWidth)
+	}
+	if opts.MaxHeight > 0 {
+		uintH = uint(opts.MaxHeight)
+	}
 	if uintW > 0 || uintH > 0 {
 		img = resize.Thumbnail(uintW, uintH, img, resize.Bilinear)
 	}
 
 	var buf bytes.Buffer
-	buf.Grow(1024 * 512)
 
 	if opts.JPEGQuality > 0 || (format != "png" && format != "gif") {
 		quality := opts.JPEGQuality

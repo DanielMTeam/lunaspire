@@ -1,45 +1,113 @@
 package cdn
 
 import (
+	"errors"
 	"fmt"
-	"lunaspire/src/common/cas"
-	"lunaspire/src/common/db"
-	"lunaspire/src/common/env"
-	"lunaspire/src/common/response"
-	"lunaspire/src/common/types"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"lunaspire/src/common/cas"
+	"lunaspire/src/common/db"
+	"lunaspire/src/common/env"
+	"lunaspire/src/common/jwt"
+	"lunaspire/src/common/response"
+	"lunaspire/src/common/types"
+	"lunaspire/src/services/images"
+
+	"gorm.io/gorm"
 )
 
+const (
+	defaultMaxUploadMB = 100
+	multipartMemoryCap = int64(8 << 20) // keep at most 8mb in ram before spooling to disk
+	multipartOverhead  = int64(1 << 20) // slack for multipart headers and fields
+)
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	if !sr.wroteHeader {
+		sr.status = code
+		sr.wroteHeader = true
+	}
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Write(b []byte) (int, error) {
+	if !sr.wroteHeader {
+		sr.status = http.StatusOK
+		sr.wroteHeader = true
+	}
+	return sr.ResponseWriter.Write(b)
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
+func formatContentDisposition(filename string) string {
+	disp := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+	if disp == "" {
+		return "attachment"
+	}
+	return disp
+}
+
+func shouldCountDownload(r *http.Request, status int) bool {
+	if status == http.StatusOK {
+		return true
+	}
+	if status == http.StatusPartialContent {
+		rng := strings.TrimSpace(r.Header.Get("Range"))
+		return strings.HasPrefix(rng, "bytes=0-")
+	}
+	return false
+}
+
+func isDuplicateKeyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "duplicate key") || strings.Contains(msg, "SQLSTATE 23505") || strings.Contains(msg, "UNIQUE constraint")
+}
+
+func sanitizeFilename(name string) string {
+	base := filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	if base == "." || base == "/" || base == "" {
+		return "file"
+	}
+	return base
+}
+
 func DownloadHandler(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	token := jwt.ExtractToken(r)
 	if token == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": http.StatusUnauthorized})
+		response.Error(w, http.StatusUnauthorized, "Token is required")
 		return
 	}
 
 	decoded, err := CheckDownloadToken(token)
 	if err != nil {
-		status := http.StatusUnauthorized
-		msg := "Invalid token"
-		if env.IsDev() {
-			msg = err.Error()
-		}
-		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		response.DevError(w, http.StatusUnauthorized, "Invalid token", err)
 		return
 	}
 
 	CDNfile, err := db.GetCDNUnscopedByID(decoded.CDNFileId)
 	if err != nil {
-		status := http.StatusNotFound
-		msg := "File record not found"
-		if env.IsDev() {
-			msg = err.Error()
-		}
-		response.JSON(w, status, map[string]interface{}{"message": msg, "status": status})
+		response.DevError(w, http.StatusNotFound, "File record not found", err)
 		return
 	}
 
@@ -52,169 +120,211 @@ func DownloadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := os.Stat(CDNfile.StoragePath); os.IsNotExist(err) {
-		response.JSON(w, http.StatusNotFound, map[string]interface{}{"message": "Physical file not found", "status": http.StatusNotFound})
+	info, err := os.Stat(CDNfile.StoragePath)
+	if err != nil || info.IsDir() {
+		response.Error(w, http.StatusNotFound, "Physical file not found")
 		return
 	}
 
-	finalName := CDNfile.OriginalName
-	if CDNfile.Visibility == "public" {
+	finalName := sanitizeFilename(CDNfile.OriginalName)
+	if CDNfile.Visibility == cas.VisibilityPublic {
 		ext := filepath.Ext(CDNfile.StoragePath)
 		if ext == "" {
-			ext = filepath.Ext(CDNfile.OriginalName)
+			ext = filepath.Ext(finalName)
 		}
 		finalName = fmt.Sprintf("%s%s", CDNfile.Filehash, ext)
 	}
 
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", finalName))
+	w.Header().Set("Content-Disposition", formatContentDisposition(finalName))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if CDNfile.Mimetype != "" {
 		w.Header().Set("Content-Type", CDNfile.Mimetype)
 	}
 
-	if err := db.IncrementDNCount(CDNfile.ID); err != nil {
-		fmt.Printf("Failed to increment download count for ID %d: %v", CDNfile.ID, err)
-	}
+	// clear write deadline so slow clients can finish big downloads
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
 
-	http.ServeFile(w, r, CDNfile.StoragePath)
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	http.ServeFile(rec, r, CDNfile.StoragePath)
+
+	if shouldCountDownload(r, rec.status) {
+		if err := db.IncrementDNCount(CDNfile.ID); err != nil {
+			fmt.Printf("Failed to increment download count for ID %d: %v\n", CDNfile.ID, err)
+		}
+	}
 }
 
-func UploadHandler(w http.ResponseWriter, r *http.Request) {
-
-	// SIZE LIMIT
-	limitStr := env.Get("FILESIZE_LIMIT", "100")
-
-	limitInt, err := strconv.Atoi(limitStr)
-	if err != nil {
-		limitInt = 100
-	}
-
-	var size_limit int64 = int64(limitInt) << 20 // to MB
-
-	if err := r.ParseMultipartForm(size_limit); err != nil {
-		fmt.Println(err)
-		if env.IsDev() {
-			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		} else {
-			response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "File too big or bad request", "status": http.StatusBadRequest})
-		}
-		return
-	}
-
-	// TOKEN DECODING
-
-	token := r.FormValue("token")
-	if token == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": http.StatusUnauthorized})
-		return
-	}
-
+func validateUploadTokenAndReplay(w http.ResponseWriter, token string) (*UploadTokenClaims, string, bool) {
 	decoded, err := CheckUploadToken(token)
 	if err != nil {
-		if env.IsDev() {
-			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		} else {
-			response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "File too big or bad request", "status": http.StatusBadRequest})
-		}
-		return
+		response.DevError(w, http.StatusUnauthorized, "Invalid token", err)
+		return nil, "", false
 	}
 
 	if decoded.IssuedAt == nil {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"message": "Token must have an 'iat' field",
-		})
-		return
+		response.Error(w, http.StatusUnauthorized, "Token must have an 'iat' field")
+		return nil, "", false
 	}
 
-	var iat int64 = 0
-	if decoded.IssuedAt != nil {
-		iat = decoded.IssuedAt.Unix()
+	if decoded.Visibility == "" {
+		decoded.Visibility = cas.VisibilityPrivate
+	} else if decoded.Visibility != cas.VisibilityPrivate && decoded.Visibility != cas.VisibilityPublic {
+		response.Error(w, http.StatusBadRequest, "Invalid visibility mode")
+		return nil, "", false
 	}
 
-	token_fingerprint := fmt.Sprintf("%d-%s", iat, decoded.Guard)
+	tokenFingerprint := fmt.Sprintf("%d-%s", decoded.IssuedAt.Unix(), decoded.Guard)
 
-	exists, err := db.GetCDNByFingerprint(token_fingerprint)
-
+	exists, err := db.GetCDNByFingerprint(tokenFingerprint)
 	if err == nil && exists != nil {
-		response.JSON(w, http.StatusConflict, map[string]interface{}{
-			"message": "Token already used",
-			"status":  http.StatusConflict,
-		})
-		return
+		response.Error(w, http.StatusConflict, "Token already used")
+		return nil, "", false
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		response.DevError(w, http.StatusInternalServerError, "Database error", err)
+		return nil, "", false
 	}
 
-	// READING FILE
+	return decoded, tokenFingerprint, true
+}
+
+func UploadHandler(w http.ResponseWriter, r *http.Request) {
+	limitStr := env.Get("FILESIZE_LIMIT", strconv.Itoa(defaultMaxUploadMB))
+	limitInt, err := strconv.Atoi(limitStr)
+	if err != nil || limitInt <= 0 {
+		limitInt = defaultMaxUploadMB
+	}
+	sizeLimit := int64(limitInt) << 20
+
+	// auth before reading the body when token is in header or query
+	var decoded *UploadTokenClaims
+	var tokenFingerprint string
+	if preToken := jwt.ExtractToken(r); preToken != "" {
+		var ok bool
+		decoded, tokenFingerprint, ok = validateUploadTokenAndReplay(w, preToken)
+		if !ok {
+			return
+		}
+	}
+
+	// cap total request body before multipart parsing
+	r.Body = http.MaxBytesReader(w, r.Body, sizeLimit+multipartOverhead)
+
+	maxMem := sizeLimit
+	if maxMem > multipartMemoryCap {
+		maxMem = multipartMemoryCap
+	}
+
+	if err := r.ParseMultipartForm(maxMem); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			response.Error(w, http.StatusRequestEntityTooLarge, "File exceeds maximum allowed size")
+			return
+		}
+		response.DevError(w, http.StatusBadRequest, "File too big or bad request", err)
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+
+	// fallback for callers still sending token inside multipart form
+	if decoded == nil {
+		token := r.FormValue("token")
+		if token == "" {
+			response.Error(w, http.StatusUnauthorized, "Token is required")
+			return
+		}
+		var ok bool
+		decoded, tokenFingerprint, ok = validateUploadTokenAndReplay(w, token)
+		if !ok {
+			return
+		}
+	}
 
 	file, handler, err := r.FormFile("file")
 	if err != nil {
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "Error reading file", "status": http.StatusInternalServerError})
+		response.Error(w, http.StatusBadRequest, "Error reading file")
 		return
 	}
 	defer file.Close()
 
+	if handler.Size > sizeLimit {
+		response.Error(w, http.StatusRequestEntityTooLarge, "File exceeds maximum allowed size")
+		return
+	}
+
 	casFile := &cas.CASFile{Content: file, Header: handler, Visibility: decoded.Visibility}
 
-	// IS MIMETYPE ACCEPTABLE
-	mimetype, _ := casFile.GetMimetype()
+	// check mimetype against accept pattern
+	mimetype, err := casFile.GetMimetype()
+	if err != nil {
+		response.Error(w, http.StatusBadRequest, "Failed to detect media type")
+		return
+	}
 	if decoded.AcceptMimetype != nil {
 		pattern := *decoded.AcceptMimetype
 
 		if !isMimeAllowed(mimetype, pattern) {
-			response.JSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{"message": "Media is unacceptable", "mimetype": mimetype, "status": http.StatusUnsupportedMediaType})
+			response.JSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{
+				"message":  "Media is unacceptable",
+				"mimetype": mimetype,
+				"status":   http.StatusUnsupportedMediaType,
+			})
 			return
 		}
 	}
 
-	// IF HAS IMAGE OPTIONS
 	if decoded.ImageOptions != nil {
 		if !strings.HasPrefix(mimetype, "image/") {
-			response.JSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{
-				"message": "Image options provided but file is not an image",
-				"status":  http.StatusUnsupportedMediaType,
-			})
+			response.Error(w, http.StatusUnsupportedMediaType, "Image options provided but file is not an image")
 			return
 		}
 
 		if err := ProcessImage(casFile, *decoded.ImageOptions); err != nil {
-			msg := "Image processing failed"
-			if env.IsDev() {
-				msg = err.Error()
-			}
-			response.JSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
-				"message": msg,
-				"status":  http.StatusUnprocessableEntity,
-			})
+			response.DevError(w, http.StatusUnprocessableEntity, "Image processing failed", err)
 			return
 		}
 
 		mimetype, _ = casFile.GetMimetype()
 	}
 
-	fileHash, _ := casFile.Hash()
-	filepath, _, err := casFile.SaveToDisk()
+	fileHash, err := casFile.Hash()
 	if err != nil {
-		if env.IsDev() {
-			response.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		} else {
-			response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "Error when saving file", "status": http.StatusBadRequest})
-		}
+		response.Error(w, http.StatusInternalServerError, "Error hashing file")
+		return
+	}
+	savedPath, _, savedSize, err := casFile.SaveToDisk()
+	if err != nil {
+		response.DevError(w, http.StatusBadRequest, "Error when saving file", err)
 		return
 	}
 
 	newDBEntry := &db.LunaspireCDN{
-		ObjectID: decoded.Object, UserID: decoded.User,
-		Visibility: decoded.Visibility, OriginalName: handler.Filename,
-		Size: handler.Size, StoragePath: filepath, Filehash: fileHash,
-		Mimetype: mimetype, TokenFingerprint: token_fingerprint,
+		ObjectID:         decoded.Object,
+		UserID:           decoded.User,
+		Visibility:       decoded.Visibility,
+		OriginalName:     sanitizeFilename(handler.Filename),
+		Size:             savedSize,
+		StoragePath:      savedPath,
+		Filehash:         fileHash,
+		Mimetype:         mimetype,
+		TokenFingerprint: tokenFingerprint,
 	}
 
 	newEntry, err := db.CreateCDN(newDBEntry)
-
 	if err != nil {
-		if env.IsDev() {
-			response.JSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		} else {
-			response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "Database error", "status": http.StatusInternalServerError})
+		// drop the blob only if nothing else references it
+		if refs, countErr := db.CountLiveRefsByStoragePath(savedPath); countErr == nil && refs == 0 {
+			_ = cas.DeleteFromDisk(savedPath)
 		}
+		if isDuplicateKeyError(err) {
+			response.Error(w, http.StatusConflict, "Token already used")
+			return
+		}
+		response.DevError(w, http.StatusInternalServerError, "Database error", err)
+		return
 	}
 
 	tokenUnsigned := &UploadConfirmationTokenClaims{
@@ -222,34 +332,34 @@ func UploadHandler(w http.ResponseWriter, r *http.Request) {
 		CDNFileId: newEntry.ID,
 	}
 
-	responseToken, _ := SignUploadConfirmationToken(tokenUnsigned)
+	responseToken, err := SignUploadConfirmationToken(tokenUnsigned)
+	if err != nil {
+		response.Error(w, http.StatusInternalServerError, "Failed to sign confirmation token")
+		return
+	}
 
 	finalResponse := map[string]interface{}{
 		"confirm_token": responseToken,
 		"decoded":       tokenUnsigned,
 	}
 
-	if newDBEntry.Visibility == "public" {
-		finalResponse["filepath"] = newDBEntry.StoragePath
+	if newEntry.Visibility == cas.VisibilityPublic {
+		finalResponse["filepath"] = newEntry.StoragePath
 	}
 
 	response.JSON(w, http.StatusAccepted, finalResponse)
 }
 
 func BatchFileInfoHandler(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	token := jwt.ExtractToken(r)
 	if token == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": 401})
+		response.Error(w, http.StatusUnauthorized, "Token is required")
 		return
 	}
 
 	decoded, err := CheckGetInfoToken(token)
 	if err != nil {
-		msg := "Invalid token"
-		if env.IsDev() {
-			msg = err.Error()
-		}
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": msg, "status": 401})
+		response.DevError(w, http.StatusUnauthorized, "Invalid token", err)
 		return
 	}
 
@@ -269,7 +379,7 @@ func BatchFileInfoHandler(w http.ResponseWriter, r *http.Request) {
 
 	dbColumn, allowed := allowedSearchFields[strings.TrimSpace(decoded.SearchField)]
 	if !allowed {
-		response.JSON(w, http.StatusBadRequest, map[string]interface{}{"message": "Searching by this field is not allowed", "status": 400})
+		response.Error(w, http.StatusBadRequest, "Searching by this field is not allowed")
 		return
 	}
 
@@ -293,15 +403,11 @@ func BatchFileInfoHandler(w http.ResponseWriter, r *http.Request) {
 
 	files, err := db.GetCDNUnscopedByField(dbColumn, queryValues)
 	if err != nil {
-		msg := "Error fetching records"
-		if env.IsDev() {
-			msg = err.Error()
-		}
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": msg, "status": 500})
+		response.DevError(w, http.StatusInternalServerError, "Error fetching records", err)
 		return
 	}
 
-	var result []map[string]interface{}
+	result := make([]map[string]interface{}, 0, len(files))
 	requestedFields := []string{}
 	if decoded.Send != "" {
 		requestedFields = strings.Split(decoded.Send, ";")
@@ -345,7 +451,7 @@ func BatchFileInfoHandler(w http.ResponseWriter, r *http.Request) {
 			delete(filtered, "delete_reason")
 		}
 
-		if file.Visibility == "private" {
+		if file.Visibility != cas.VisibilityPublic {
 			delete(filtered, "path")
 		}
 
@@ -362,25 +468,21 @@ func BatchFileInfoHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func BatchDeleteHandler(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	token := jwt.ExtractToken(r)
 	if token == "" {
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": "Token is required", "status": 401})
+		response.Error(w, http.StatusUnauthorized, "Token is required")
 		return
 	}
 
 	decoded, err := CheckDeleteToken(token)
 	if err != nil {
-		msg := "Invalid token"
-		if env.IsDev() {
-			msg = err.Error()
-		}
-		response.JSON(w, http.StatusUnauthorized, map[string]interface{}{"message": msg, "status": 401})
+		response.DevError(w, http.StatusUnauthorized, "Invalid token", err)
 		return
 	}
 
 	files, err := db.GetCDNByIDs(decoded.CDNFileIds)
 	if err != nil {
-		response.JSON(w, http.StatusInternalServerError, map[string]interface{}{"message": "Failed to fetch files for deletion", "status": 500})
+		response.Error(w, http.StatusInternalServerError, "Failed to fetch files for deletion")
 		return
 	}
 
@@ -388,7 +490,7 @@ func BatchDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	var failedIDs []map[string]interface{}
 
 	for _, file := range files {
-		err := db.DeleteFile(file.ID, decoded.Reason)
+		res, err := db.DeleteFile(file.ID, decoded.Reason)
 		if err != nil {
 			errmsg := "DB update failed"
 			if env.IsDev() {
@@ -398,9 +500,15 @@ func BatchDeleteHandler(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		err = cas.DeleteFromDisk(file.StoragePath)
-		if err != nil {
-			fmt.Printf("Warning: physical file not deleted for ID %d: %v\n", file.ID, err)
+		if res.DeleteBlob && res.StoragePath != "" {
+			if err := cas.DeleteFromDisk(res.StoragePath); err != nil {
+				fmt.Printf("Warning: physical file not deleted for ID %d: %v\n", file.ID, err)
+			}
+		}
+		if res.DeleteCache && res.Filehash != "" {
+			if err := images.RemoveCacheForHash(res.Filehash); err != nil {
+				fmt.Printf("Warning: image cache not deleted for ID %d: %v\n", file.ID, err)
+			}
 		}
 
 		successIDs = append(successIDs, file.ID)

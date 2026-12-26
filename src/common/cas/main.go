@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 )
 
 type CASFile struct {
@@ -24,6 +26,25 @@ const (
 	VisibilityPublic  = "public"
 	VisibilityPrivate = "private"
 )
+
+// guards dir creation, rename, and empty-dir cleanup against races
+var diskMu sync.Mutex
+
+// allow-list for public/ so sniffed html/xml can't be served inline
+var publicExtAllowList = map[string]bool{
+	".jpg":  true,
+	".jpeg": true,
+	".jfif": true,
+	".png":  true,
+	".gif":  true,
+	".webp": true,
+	".bmp":  true,
+	".ico":  true,
+}
+
+func IsSafePublicImageExt(ext string) bool {
+	return publicExtAllowList[strings.ToLower(ext)]
+}
 
 func (c *CASFile) GetMimetype() (string, error) {
 	if c.Mimetype != "" {
@@ -61,28 +82,48 @@ func (c *CASFile) Hash() (string, error) {
 
 func (c *CASFile) getExtension() string {
 	mType, _ := c.GetMimetype()
-	exts, _ := mime.ExtensionsByType(mType)
-
-	if len(exts) > 0 {
-		return exts[0]
+	ext := ""
+	switch strings.ToLower(strings.TrimSpace(mType)) {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/png":
+		ext = ".png"
+	case "image/gif":
+		ext = ".gif"
+	case "image/webp":
+		ext = ".webp"
+	default:
+		exts, _ := mime.ExtensionsByType(mType)
+		if len(exts) > 0 {
+			ext = strings.ToLower(exts[0])
+		} else if c.Header != nil {
+			if origExt := strings.ToLower(filepath.Ext(c.Header.Filename)); origExt != "" {
+				ext = origExt
+			}
+		}
 	}
 
-	if ext := filepath.Ext(c.Header.Filename); ext != "" {
-		return ext
+	if ext == "" {
+		ext = ".bin"
 	}
 
-	return ".bin"
+	if c.Visibility == VisibilityPublic && !IsSafePublicImageExt(ext) {
+		return ".bin"
+	}
+
+	return ext
 }
 
-func (c *CASFile) SaveToDisk() (string, string, error) {
+// writes blob atomically and returns path, mimetype, and actual byte size
+func (c *CASFile) SaveToDisk() (string, string, int64, error) {
 	hash, err := c.Hash()
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
 	mimetype, err := c.GetMimetype()
 	if err != nil {
-		return "", "", fmt.Errorf("mimetype fail: %w", err)
+		return "", "", 0, fmt.Errorf("mimetype fail: %w", err)
 	}
 	ext := c.getExtension()
 
@@ -95,32 +136,65 @@ func (c *CASFile) SaveToDisk() (string, string, error) {
 	targetDir := filepath.Join(baseDir, shard1, shard2)
 	fullPath := filepath.Join(targetDir, hash+ext)
 
-	if _, err := os.Stat(fullPath); err == nil {
-		return filepath.ToSlash(fullPath), mimetype, nil
+	// keep the lock only around stat/mkdir/temp creation so slow io.Copy doesn't block everyone
+	diskMu.Lock()
+	if info, err := os.Stat(fullPath); err == nil {
+		diskMu.Unlock()
+		return filepath.ToSlash(fullPath), mimetype, info.Size(), nil
 	}
-
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return "", "", fmt.Errorf("failed to create directory: %w", err)
+		diskMu.Unlock()
+		return "", "", 0, fmt.Errorf("failed to create directory: %w", err)
+	}
+	tmpFile, err := os.CreateTemp(targetDir, ".upload-*")
+	diskMu.Unlock()
+	if err != nil {
+		return "", "", 0, err
 	}
 
-	out, err := os.Create(fullPath)
-	if err != nil {
-		return "", "", err
-	}
-	defer out.Close()
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			diskMu.Lock()
+			_ = os.Remove(tmpPath)
+			cleanEmptyDirs(tmpPath)
+			diskMu.Unlock()
+		}
+	}()
 
 	if _, err := c.Content.Seek(0, io.SeekStart); err != nil {
-		return "", "", err
+		_ = tmpFile.Close()
+		return "", "", 0, err
 	}
 
-	if _, err := io.Copy(out, c.Content); err != nil {
-		return "", "", err
+	written, err := io.Copy(tmpFile, c.Content)
+	if err != nil {
+		_ = tmpFile.Close()
+		return "", "", 0, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", "", 0, err
 	}
 
-	return filepath.ToSlash(fullPath), mimetype, nil
+	diskMu.Lock()
+	defer diskMu.Unlock()
+
+	if info, err := os.Stat(fullPath); err == nil {
+		return filepath.ToSlash(fullPath), mimetype, info.Size(), nil
+	}
+	if err := os.Rename(tmpPath, fullPath); err != nil {
+		return "", "", 0, err
+	}
+	cleanupTmp = false
+
+	return filepath.ToSlash(fullPath), mimetype, written, nil
 }
 
 func DeleteFromDisk(path string) error {
+	diskMu.Lock()
+	defer diskMu.Unlock()
+
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil
 	}
