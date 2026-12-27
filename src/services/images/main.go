@@ -6,6 +6,7 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 
 	"lunaspire/src/common/db"
 	"lunaspire/src/common/env"
+	"lunaspire/src/common/metrics"
 	"lunaspire/src/common/response"
 	"lunaspire/src/common/types"
 )
@@ -207,6 +209,7 @@ func ImageResizeHandler(w http.ResponseWriter, r *http.Request) {
 	cachePath := filepath.Join(cacheDir, cacheFilename)
 
 	if _, err := os.Stat(cachePath); err == nil {
+		metrics.IncImageCacheHit()
 		serveImageFile(w, r, cachePath, extStr)
 		return
 	}
@@ -219,13 +222,18 @@ func ImageResizeHandler(w http.ResponseWriter, r *http.Request) {
 	// cap concurrent decodes/resizes so parallel requests don't spike ram
 	select {
 	case resizeSem <- struct{}{}:
-		defer func() { <-resizeSem }()
+		metrics.AddActiveResizes(1)
+		defer func() {
+			metrics.AddActiveResizes(-1)
+			<-resizeSem
+		}()
 	case <-r.Context().Done():
 		return
 	}
 
 	srcFile, err := os.Open(cdnFile.StoragePath)
 	if err != nil {
+		metrics.IncImageResizeError()
 		response.Error(w, http.StatusInternalServerError, "Failed to open original image")
 		return
 	}
@@ -233,11 +241,13 @@ func ImageResizeHandler(w http.ResponseWriter, r *http.Request) {
 
 	cfg, _, err := image.DecodeConfig(srcFile)
 	if err != nil {
+		metrics.IncImageResizeError()
 		response.DevError(w, http.StatusUnprocessableEntity, "Failed to decode image header", err)
 		return
 	}
 
 	if err := ValidateImageConfig(cfg); err != nil {
+		metrics.IncImageResizeError()
 		response.Error(w, http.StatusUnprocessableEntity, "Image dimensions exceed allowed limits")
 		return
 	}
@@ -254,18 +264,21 @@ func ImageResizeHandler(w http.ResponseWriter, r *http.Request) {
 		cacheFilename = fmt.Sprintf("%s_%dx%d.%s", hash, targetW, targetH, extStr)
 		cachePath = filepath.Join(cacheDir, cacheFilename)
 		if _, err := os.Stat(cachePath); err == nil {
+			metrics.IncImageCacheHit()
 			serveImageFile(w, r, cachePath, extStr)
 			return
 		}
 	}
 
 	if _, err := srcFile.Seek(0, 0); err != nil {
+		metrics.IncImageResizeError()
 		response.Error(w, http.StatusInternalServerError, "Failed to seek original image")
 		return
 	}
 
 	srcImg, _, err := image.Decode(srcFile)
 	if err != nil {
+		metrics.IncImageResizeError()
 		response.DevError(w, http.StatusUnprocessableEntity, "Failed to decode image", err)
 		return
 	}
@@ -273,6 +286,7 @@ func ImageResizeHandler(w http.ResponseWriter, r *http.Request) {
 	resizedImg := resize.Resize(uint(targetW), uint(targetH), srcImg, resize.Bilinear)
 
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		metrics.IncImageResizeError()
 		response.Error(w, http.StatusInternalServerError, "Failed to create cache directory")
 		return
 	}
@@ -282,6 +296,7 @@ func ImageResizeHandler(w http.ResponseWriter, r *http.Request) {
 	// write to temp file and rename so concurrent readers never see truncated output
 	tmpFile, err := os.CreateTemp(cacheDir, ".tmp-*")
 	if err != nil {
+		metrics.IncImageResizeError()
 		response.Error(w, http.StatusInternalServerError, "Failed to save cached image")
 		return
 	}
@@ -304,16 +319,19 @@ func ImageResizeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
+		metrics.IncImageResizeError()
 		response.Error(w, http.StatusInternalServerError, "Failed to encode image")
 		return
 	}
 
 	if err := os.Rename(tmpPath, cachePath); err != nil {
+		metrics.IncImageResizeError()
 		response.Error(w, http.StatusInternalServerError, "Failed to finalize cached image")
 		return
 	}
 	cleanupTmp = false
 
+	metrics.IncImageCacheMiss()
 	serveImageFile(w, r, cachePath, extStr)
 }
 
@@ -326,6 +344,79 @@ func serveImageFile(w http.ResponseWriter, r *http.Request, path, ext string) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	http.ServeFile(w, r, path)
+}
+
+func Stats() types.ResizerStats {
+	counters := metrics.GetImageCounters()
+	return types.ResizerStats{
+		MaxConcurrency:     cap(resizeSem),
+		MaxVariantsPerHash: maxCacheVariantsPerHash,
+		ActiveWorkers:      counters.ActiveResizes,
+		CacheHits:          counters.CacheHits,
+		CacheMisses:        counters.CacheMisses,
+		ResizeErrors:       counters.ResizeErrors,
+	}
+}
+
+// ClearAllCache removes all cached resized images and shard directories inside
+// public/cache while keeping the root public/cache directory itself intact.
+func ClearAllCache() (removedFiles int, freedBytes int64, err error) {
+	cacheRoot := filepath.Join("public", "cache")
+	info, statErr := os.Stat(cacheRoot)
+	if os.IsNotExist(statErr) {
+		return 0, 0, nil
+	}
+	if statErr != nil {
+		return 0, 0, statErr
+	}
+	if !info.IsDir() {
+		return 0, 0, fmt.Errorf("cache root is not a directory")
+	}
+
+	absRoot, err := filepath.Abs(cacheRoot)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	_ = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || path == absRoot {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() {
+			if fi, fiErr := d.Info(); fiErr == nil {
+				freedBytes += fi.Size()
+				removedFiles++
+			}
+		}
+		return nil
+	})
+
+	entries, err := os.ReadDir(absRoot)
+	if err != nil {
+		return 0, 0, err
+	}
+	var firstErr error
+	for _, entry := range entries {
+		target := filepath.Join(absRoot, entry.Name())
+		absTarget, absErr := filepath.Abs(target)
+		if absErr != nil {
+			continue
+		}
+		rel, relErr := filepath.Rel(absRoot, absTarget)
+		if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
+		if rmErr := os.RemoveAll(absTarget); rmErr != nil && firstErr == nil {
+			firstErr = rmErr
+		}
+	}
+	return removedFiles, freedBytes, firstErr
 }
 
 var Routes = []types.RouteOptions{

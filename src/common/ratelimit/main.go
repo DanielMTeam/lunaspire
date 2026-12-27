@@ -7,10 +7,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lunaspire/src/common/env"
+	"lunaspire/src/common/metrics"
 	"lunaspire/src/common/response"
+	"lunaspire/src/common/types"
 
 	"golang.org/x/time/rate"
 )
@@ -33,7 +36,32 @@ var (
 	trustedProxies []netip.Prefix
 	realIPHeader   string
 	maxClients     int
+	totalRejected  atomic.Int64
 )
+
+func Stats() types.RateLimitStats {
+	defLimit, defDisabled := parseLimit("RATE_LIMIT")
+	svcLimit, svcDisabled := parseLimit("NOTIFICATION_SERVICE_RATE_LIMIT")
+
+	mu.Lock()
+	tracked := len(clients)
+	mc := maxClients
+	proxyCount := len(trustedProxies)
+	hdr := realIPHeader
+	mu.Unlock()
+
+	return types.RateLimitStats{
+		TrackedClients:    tracked,
+		MaxClients:        mc,
+		DefaultLimitRPM:   defLimit,
+		DefaultDisabled:   defDisabled,
+		ServiceLimitRPM:   svcLimit,
+		ServiceDisabled:   svcDisabled,
+		TotalRejected:     totalRejected.Load(),
+		TrustedProxyCount: proxyCount,
+		RealIPHeader:      hdr,
+	}
+}
 
 func init() {
 	configureFromEnv()
@@ -189,6 +217,8 @@ func Allow(w http.ResponseWriter, key, setting string) bool {
 
 	allowed := allowKey(key, limit)
 	if !allowed {
+		totalRejected.Add(1)
+		metrics.IncRateLimitRejected()
 		response.JSON(w, http.StatusTooManyRequests, map[string]interface{}{
 			"error":  "Too many requests",
 			"status": http.StatusTooManyRequests,
