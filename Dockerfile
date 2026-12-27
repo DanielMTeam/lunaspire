@@ -23,6 +23,6 @@ RUN mkdir -p storage public/cache && chown -R appuser:appuser /app
 
 USER appuser
 
-EXPOSE 8080
+EXPOSE 8080 8081
 
 CMD ["./main"]
