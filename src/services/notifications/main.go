@@ -13,6 +13,7 @@ import (
 	"lunaspire/src/common/db"
 	"lunaspire/src/common/env"
 	"lunaspire/src/common/jwt"
+	"lunaspire/src/common/metrics"
 	"lunaspire/src/common/rdb"
 	"lunaspire/src/common/response"
 	"lunaspire/src/common/types"
@@ -93,6 +94,9 @@ func LongPollingHandler(w http.ResponseWriter, r *http.Request) {
 
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Now().Add(wt + 10*time.Second))
+
+	metrics.AddActiveStreams(1)
+	defer metrics.AddActiveStreams(-1)
 
 	payloadRaw, err := rdb.FetchNotification(r.Context(), userIDStr, wt)
 	if err != nil {
