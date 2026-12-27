@@ -10,8 +10,10 @@ import (
 
 	"lunaspire/src/common/env" // Should be imported before any other package that uses env.Get to ensure environment variables are loaded.
 
+	adminlive "lunaspire/src/admin/live"
 	"lunaspire/src/common/cas"
 	_ "lunaspire/src/common/db"
+	"lunaspire/src/common/metrics"
 	"lunaspire/src/common/ratelimit"
 	"lunaspire/src/services"
 
@@ -59,6 +61,9 @@ func main() {
 		MaxAge:           300,
 	}))
 
+	// Collect lightweight in-process HTTP metrics
+	r.Use(metrics.Middleware)
+
 	// static files (no dir listings, sandbox anything that isn't an image)
 	filesDir := noDirListingFS{fs: http.Dir("./public")}
 	FileServer(r, "/public", filesDir)
@@ -96,6 +101,8 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 		// no global WriteTimeout so slow downloads aren't cut off at 300s
 	}
+
+	adminlive.Start(services.AllRoutes)
 
 	log.Printf("Server started at http://localhost%s", srv.Addr)
 

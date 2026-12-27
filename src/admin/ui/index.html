@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LunaSpire Console</title>
+  <link rel="icon" type="image/png" href="/assets/lunaspire-icon.png">
+  <link rel="stylesheet" href="/assets/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/assets/theme.css">
+</head>
+<body>
+  <!-- Auth Gate (only visible when ADMIN_TOKEN is enabled and unauthenticated) -->
+  <div id="auth-gate" class="ls-auth-gate" hidden>
+    <div class="ls-auth-box">
+      <div class="d-flex align-items-center gap-2 mb-3">
+        <img src="/assets/lunaspire-icon.png" alt="LunaSpire" class="ls-brand-icon">
+        <span class="ls-brand-name">LunaSpire</span>
+      </div>
+      <h1 class="ls-panel-title mb-2">Enter admin token</h1>
+      <p class="text-muted-ls text-sm mb-3">This instance requires an admin token to view telemetry and operational data.</p>
+      <form id="auth-form" autocomplete="off">
+        <label for="auth-token-input" class="form-label text-sm mb-1">Admin token</label>
+        <input id="auth-token-input" type="password" class="ls-input w-100 mb-3" placeholder="ADMIN_TOKEN" required>
+        <div id="auth-error" class="text-sm mb-3" style="color: var(--ls-err);" hidden></div>
+        <button type="submit" class="ls-btn ls-btn-primary w-100">Unlock console</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Sticky Single-Line Navigation -->
+  <header class="ls-header">
+    <div class="ls-header-inner">
+      <a href="#overview" class="ls-brand">
+        <img src="/assets/lunaspire-icon.png" alt="LunaSpire" class="ls-brand-icon">
+        <span class="ls-brand-name">LunaSpire</span>
+      </a>
+
+      <nav class="ls-nav" aria-label="Console views">
+        <a href="#overview" class="ls-nav-link active" data-view="overview">Overview</a>
+        <a href="#cdn" class="ls-nav-link" data-view="cdn">CDN</a>
+        <a href="#notifications" class="ls-nav-link" data-view="notifications">Notifications</a>
+        <a href="#traffic" class="ls-nav-link" data-view="traffic">Traffic</a>
+        <a href="#system" class="ls-nav-link" data-view="system">System</a>
+        <a href="#dev-jwt" class="ls-nav-link" data-view="dev-jwt" id="nav-dev-jwt" hidden>Dev JWT</a>
+      </nav>
+
+      <div class="ls-header-controls">
+        <span id="env-label" class="ls-env-label">Production</span>
+        <div class="ls-segmented ls-poll-seg" role="group" aria-label="Auto-refresh interval">
+          <button type="button" class="ls-seg-btn" data-poll="0">Off</button>
+          <button type="button" class="ls-seg-btn active" data-poll="5">5s</button>
+          <button type="button" class="ls-seg-btn" data-poll="15">15s</button>
+          <button type="button" class="ls-seg-btn" data-poll="60">60s</button>
+        </div>
+        <button type="button" id="btn-refresh" class="ls-btn ls-btn-icon" title="Refresh now" aria-label="Refresh now">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+        <button type="button" id="btn-theme" class="ls-btn ls-btn-icon" title="Toggle theme" aria-label="Toggle theme">
+          <svg id="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg id="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+            <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+          </svg>
+        </button>
+        <button type="button" id="btn-logout" class="ls-btn" hidden>Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="ls-main">
+    <!-- OVERVIEW -->
+    <section id="view-overview" class="ls-view">
+      <div class="ls-view-head">
+        <h1 class="ls-view-title">Overview</h1>
+        <span id="ov-updated" class="ls-view-meta">Waiting for telemetry</span>
+      </div>
+
+      <div class="ls-kpi-strip">
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Requests last minute</div>
+          <div id="ov-kpi-rpm" class="ls-kpi-value">0</div>
+          <div id="ov-kpi-req-sub" class="ls-kpi-sub">0 total, 0% errors</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">CAS storage on disk</div>
+          <div id="ov-kpi-storage" class="ls-kpi-value">0 B</div>
+          <div id="ov-kpi-storage-sub" class="ls-kpi-sub">0 active files</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Notifications unread</div>
+          <div id="ov-kpi-unread" class="ls-kpi-value">0</div>
+          <div id="ov-kpi-notif-sub" class="ls-kpi-sub">0 queued in Redis</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Heap allocated</div>
+          <div id="ov-kpi-heap" class="ls-kpi-value">0 B</div>
+          <div id="ov-kpi-rt-sub" class="ls-kpi-sub">Uptime 0s</div>
+        </div>
+      </div>
+
+      <div class="row g-3 mb-3">
+        <div class="col-12 col-xl-8">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">HTTP activity (last 60 minutes)</h2>
+              <div class="ls-segmented" role="group" aria-label="Chart metric">
+                <button type="button" class="ls-seg-btn active" data-ov-chart="requests">Requests</button>
+                <button type="button" class="ls-seg-btn" data-ov-chart="p95">p95 ms</button>
+                <button type="button" class="ls-seg-btn" data-ov-chart="errors">Errors</button>
+              </div>
+            </div>
+            <div class="ls-panel-body">
+              <div id="ov-traffic-chart" class="ls-chart-wrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-12 col-xl-4">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Service health</h2>
+            </div>
+            <div class="ls-panel-body">
+              <ul class="ls-kv-list" id="ov-health-list">
+                <li class="ls-kv-row"><span class="ls-kv-key">PostgreSQL</span><span class="ls-kv-val">Loading</span></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ls-panel">
+        <div class="ls-panel-head">
+          <h2 class="ls-panel-title">Top routes by volume</h2>
+          <a href="#traffic" class="text-sm" style="text-decoration:none; font-weight:500;">View traffic log</a>
+        </div>
+        <div class="ls-table-wrap">
+          <table class="ls-table">
+            <thead>
+              <tr>
+                <th>Route</th>
+                <th class="text-end">Requests</th>
+                <th class="text-end">Errors</th>
+                <th class="text-end">Avg</th>
+                <th class="text-end">p95</th>
+                <th class="text-end">Traffic out</th>
+              </tr>
+            </thead>
+            <tbody id="ov-routes-body">
+              <tr><td colspan="6" class="ls-empty">No HTTP requests recorded yet</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- CDN -->
+    <section id="view-cdn" class="ls-view" hidden>
+      <div class="ls-view-head">
+        <h1 class="ls-view-title">CDN storage</h1>
+        <button type="button" id="btn-open-clear-cache" class="ls-btn ls-btn-danger">Clear image cache</button>
+      </div>
+
+      <div class="ls-kpi-strip">
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Active files</div>
+          <div id="cdn-kpi-active" class="ls-kpi-value">0</div>
+          <div id="cdn-kpi-vis" class="ls-kpi-sub">0 public, 0 private</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Deduplication saved</div>
+          <div id="cdn-kpi-dedup" class="ls-kpi-value">0 B</div>
+          <div id="cdn-kpi-dedup-sub" class="ls-kpi-sub">0% of logical size</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Image resize cache</div>
+          <div id="cdn-kpi-cache" class="ls-kpi-value">0 B</div>
+          <div id="cdn-kpi-cache-sub" class="ls-kpi-sub">0 variants on disk</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Total downloads</div>
+          <div id="cdn-kpi-dl" class="ls-kpi-value">0</div>
+          <div id="cdn-kpi-del-sub" class="ls-kpi-sub">0 soft-deleted records</div>
+        </div>
+      </div>
+
+      <div class="row g-3 mb-3">
+        <div class="col-12 col-lg-7">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Daily uploads (14 days)</h2>
+            </div>
+            <div class="ls-panel-body">
+              <div id="cdn-daily-chart" class="ls-chart-wrap"></div>
+            </div>
+          </div>
+        </div>
+        <div class="col-12 col-lg-5">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">MIME types</h2>
+            </div>
+            <div class="ls-panel-body">
+              <div id="cdn-mime-bars"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ls-panel">
+        <div class="ls-panel-head">
+          <h2 class="ls-panel-title">File explorer</h2>
+          <div class="ls-toolbar">
+            <input id="cdn-search" type="search" class="ls-input" placeholder="Search name, hash, object or user" style="width: 230px;">
+            <div class="ls-segmented" role="group" aria-label="Visibility filter" id="cdn-vis-seg">
+              <button type="button" class="ls-seg-btn active" data-val="">All</button>
+              <button type="button" class="ls-seg-btn" data-val="public">Public</button>
+              <button type="button" class="ls-seg-btn" data-val="private">Private</button>
+            </div>
+            <select id="cdn-status-select" class="ls-select" aria-label="Record status">
+              <option value="active">Active</option>
+              <option value="deleted">Deleted</option>
+              <option value="all">All records</option>
+            </select>
+            <select id="cdn-sort-select" class="ls-select" aria-label="Sort order">
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="size">Largest</option>
+              <option value="downloads">Most downloaded</option>
+            </select>
+          </div>
+        </div>
+        <div class="ls-table-wrap">
+          <table class="ls-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Name</th>
+                <th>Type</th>
+                <th>Visibility</th>
+                <th class="text-end">Size</th>
+                <th class="text-end">Downloads</th>
+                <th>Object / User</th>
+                <th>Created</th>
+              </tr>
+            </thead>
+            <tbody id="cdn-files-body">
+              <tr><td colspan="8" class="ls-empty">Loading files</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="ls-pagination">
+          <span id="cdn-page-info">0 files</span>
+          <div class="d-flex gap-2">
+            <button type="button" id="cdn-prev" class="ls-btn" disabled>Previous</button>
+            <button type="button" id="cdn-next" class="ls-btn" disabled>Next</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- NOTIFICATIONS -->
+    <section id="view-notifications" class="ls-view" hidden>
+      <div class="ls-view-head">
+        <h1 class="ls-view-title">Notifications</h1>
+        <span id="notif-stream-meta" class="ls-view-meta">0 active long-poll streams</span>
+      </div>
+
+      <div class="ls-kpi-strip">
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Total stored</div>
+          <div id="notif-kpi-total" class="ls-kpi-value">0</div>
+          <div id="notif-kpi-users" class="ls-kpi-sub">0 unique recipients</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Unread</div>
+          <div id="notif-kpi-unread" class="ls-kpi-value">0</div>
+          <div id="notif-kpi-read-sub" class="ls-kpi-sub">0 read</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Active Redis queues</div>
+          <div id="notif-kpi-queues" class="ls-kpi-value">0</div>
+          <div id="notif-kpi-queued-sub" class="ls-kpi-sub">0 pending messages</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">Long-poll streams</div>
+          <div id="notif-kpi-streams" class="ls-kpi-value">0</div>
+          <div id="notif-kpi-redis-sub" class="ls-kpi-sub">Redis memory 0 B</div>
+        </div>
+      </div>
+
+      <div class="row g-3 mb-3">
+        <div class="col-12 col-lg-7">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Daily notifications (14 days)</h2>
+            </div>
+            <div class="ls-panel-body">
+              <div id="notif-daily-chart" class="ls-chart-wrap"></div>
+            </div>
+          </div>
+        </div>
+        <div class="col-12 col-lg-5">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Pending Redis queues</h2>
+              <span id="notif-queue-note" class="text-sm text-muted-ls">notify:*</span>
+            </div>
+            <div class="ls-table-wrap">
+              <table class="ls-table">
+                <thead>
+                  <tr>
+                    <th>Queue key</th>
+                    <th class="text-end">Depth</th>
+                    <th class="text-end">TTL</th>
+                  </tr>
+                </thead>
+                <tbody id="notif-queues-body">
+                  <tr><td colspan="3" class="ls-empty">No pending queues</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ls-panel">
+        <div class="ls-panel-head">
+          <h2 class="ls-panel-title">Inbox explorer</h2>
+          <div class="ls-toolbar">
+            <input id="notif-search" type="search" class="ls-input" placeholder="Search title or content" style="width: 210px;">
+            <input id="notif-user-filter" type="text" class="ls-input num" placeholder="User ID" style="width: 110px;">
+            <div class="ls-segmented" role="group" aria-label="Read state" id="notif-status-seg">
+              <button type="button" class="ls-seg-btn active" data-val="all">All</button>
+              <button type="button" class="ls-seg-btn" data-val="unread">Unread</button>
+              <button type="button" class="ls-seg-btn" data-val="read">Read</button>
+            </div>
+          </div>
+        </div>
+        <div class="ls-table-wrap">
+          <table class="ls-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>User</th>
+                <th>Title</th>
+                <th>Status</th>
+                <th>Created</th>
+              </tr>
+            </thead>
+            <tbody id="notif-list-body">
+              <tr><td colspan="5" class="ls-empty">Loading notifications</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="ls-pagination">
+          <span id="notif-page-info">0 notifications</span>
+          <div class="d-flex gap-2">
+            <button type="button" id="notif-prev" class="ls-btn" disabled>Previous</button>
+            <button type="button" id="notif-next" class="ls-btn" disabled>Next</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TRAFFIC -->
+    <section id="view-traffic" class="ls-view" hidden>
+      <div class="ls-view-head">
+        <h1 class="ls-view-title">Traffic</h1>
+        <span id="tr-bytes-meta" class="ls-view-meta">0 B transferred</span>
+      </div>
+
+      <div class="ls-kpi-strip">
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">2xx responses</div>
+          <div id="tr-2xx" class="ls-kpi-value">0</div>
+          <div id="tr-total-sub" class="ls-kpi-sub">0 total requests</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">3xx redirects</div>
+          <div id="tr-3xx" class="ls-kpi-value">0</div>
+          <div class="ls-kpi-sub">Cached or redirected</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">4xx client errors</div>
+          <div id="tr-4xx" class="ls-kpi-value">0</div>
+          <div id="tr-429-sub" class="ls-kpi-sub">0 rate-limited (429)</div>
+        </div>
+        <div class="ls-kpi-cell">
+          <div class="ls-kpi-label">5xx server errors</div>
+          <div id="tr-5xx" class="ls-kpi-value">0</div>
+          <div id="tr-out-sub" class="ls-kpi-sub">0 B out</div>
+        </div>
+      </div>
+
+      <div class="ls-panel mb-3">
+        <div class="ls-panel-head">
+          <h2 class="ls-panel-title">Latency by route</h2>
+        </div>
+        <div class="ls-table-wrap">
+          <table class="ls-table">
+            <thead>
+              <tr>
+                <th>Route</th>
+                <th class="text-end">Count</th>
+                <th class="text-end">2xx</th>
+                <th class="text-end">4xx</th>
+                <th class="text-end">5xx</th>
+                <th class="text-end">Avg</th>
+                <th class="text-end">p50</th>
+                <th class="text-end">p95</th>
+                <th class="text-end">p99</th>
+                <th class="text-end">Out</th>
+              </tr>
+            </thead>
+            <tbody id="tr-routes-body">
+              <tr><td colspan="10" class="ls-empty">No traffic recorded yet</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ls-panel">
+        <div class="ls-panel-head">
+          <h2 class="ls-panel-title">Recent requests (last 100)</h2>
+          <div class="ls-toolbar">
+            <input id="tr-search" type="search" class="ls-input" placeholder="Filter path or client IP" style="width: 210px;">
+            <div class="ls-segmented" role="group" aria-label="Status class filter" id="tr-status-seg">
+              <button type="button" class="ls-seg-btn active" data-val="">All</button>
+              <button type="button" class="ls-seg-btn" data-val="2">2xx</button>
+              <button type="button" class="ls-seg-btn" data-val="4">4xx</button>
+              <button type="button" class="ls-seg-btn" data-val="5">5xx</button>
+            </div>
+          </div>
+        </div>
+        <div class="ls-table-wrap">
+          <table class="ls-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Status</th>
+                <th>Path</th>
+                <th>Client IP</th>
+                <th class="text-end">Duration</th>
+                <th class="text-end">Size</th>
+              </tr>
+            </thead>
+            <tbody id="tr-recent-body">
+              <tr><td colspan="6" class="ls-empty">No requests yet</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SYSTEM -->
+    <section id="view-system" class="ls-view" hidden>
+      <div class="ls-view-head">
+        <h1 class="ls-view-title">System</h1>
+        <span id="sys-go-meta" class="ls-view-meta">Runtime details</span>
+      </div>
+
+      <div class="row g-3 mb-3">
+        <div class="col-12 col-md-6">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Heap allocation (15 min)</h2>
+              <span id="sys-heap-val" class="text-sm text-muted-ls num">0 B</span>
+            </div>
+            <div class="ls-panel-body">
+              <div id="sys-heap-chart" class="ls-chart-wrap is-compact"></div>
+            </div>
+          </div>
+        </div>
+        <div class="col-12 col-md-6">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Goroutines (15 min)</h2>
+              <span id="sys-goroutines-val" class="text-sm text-muted-ls num">0</span>
+            </div>
+            <div class="ls-panel-body">
+              <div id="sys-goroutines-chart" class="ls-chart-wrap is-compact"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="row g-3">
+        <div class="col-12 col-lg-6">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Configuration</h2>
+            </div>
+            <div class="ls-table-wrap">
+              <table class="ls-table">
+                <thead>
+                  <tr>
+                    <th>Key</th>
+                    <th>Value</th>
+                  </tr>
+                </thead>
+                <tbody id="sys-config-body">
+                  <tr><td colspan="2" class="ls-empty">Loading configuration</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="col-12 col-lg-6">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Registered routes</h2>
+            </div>
+            <div class="ls-table-wrap">
+              <table class="ls-table">
+                <thead>
+                  <tr>
+                    <th>Method</th>
+                    <th>Path</th>
+                    <th>Rate limit</th>
+                  </tr>
+                </thead>
+                <tbody id="sys-routes-body">
+                  <tr><td colspan="3" class="ls-empty">Loading routes</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DEV JWT (development mode only) -->
+    <section id="view-dev-jwt" class="ls-view" hidden>
+      <div class="ls-view-head">
+        <h1 class="ls-view-title">Dev JWT workbench</h1>
+        <span class="ls-view-meta">Available because APP_ENV is development</span>
+      </div>
+
+      <div class="row g-3">
+        <div class="col-12 col-lg-6">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Sign token</h2>
+              <select id="jwt-preset-select" class="ls-select" aria-label="Token preset">
+                <option value="cdn-upload">cdn-upload</option>
+                <option value="cdn-download">cdn-download</option>
+                <option value="cdn-info">cdn-info</option>
+                <option value="cdn-delete">cdn-delete</option>
+                <option value="notify-send">notify-send</option>
+                <option value="notify-get">notify-get</option>
+                <option value="notify-service">notify-service</option>
+              </select>
+            </div>
+            <div class="ls-panel-body">
+              <label for="jwt-claims-input" class="form-label text-sm text-muted-ls mb-1">JSON claims</label>
+              <textarea id="jwt-claims-input" class="ls-textarea mb-3" rows="10" spellcheck="false"></textarea>
+              <div class="d-flex align-items-center justify-content-between gap-2 mb-3 flex-wrap">
+                <div class="ls-segmented" role="group" aria-label="Expiry TTL" id="jwt-ttl-seg">
+                  <button type="button" class="ls-seg-btn" data-ttl="900">15m</button>
+                  <button type="button" class="ls-seg-btn active" data-ttl="3600">1h</button>
+                  <button type="button" class="ls-seg-btn" data-ttl="86400">24h</button>
+                </div>
+                <button type="button" id="btn-sign-jwt" class="ls-btn ls-btn-primary">Sign JWT</button>
+              </div>
+              <div id="jwt-sign-output" hidden>
+                <div class="d-flex align-items-center justify-content-between mb-1">
+                  <span class="text-sm text-muted-ls">Signed token</span>
+                  <button type="button" id="btn-copy-jwt" class="ls-btn">Copy token</button>
+                </div>
+                <pre id="jwt-signed-token" class="ls-code mb-3"></pre>
+                <div class="d-flex align-items-center justify-content-between mb-1">
+                  <span class="text-sm text-muted-ls">Sample curl</span>
+                  <button type="button" id="btn-copy-curl" class="ls-btn">Copy curl</button>
+                </div>
+                <pre id="jwt-curl-sample" class="ls-code"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-12 col-lg-6">
+          <div class="ls-panel h-100">
+            <div class="ls-panel-head">
+              <h2 class="ls-panel-title">Inspect & verify</h2>
+            </div>
+            <div class="ls-panel-body">
+              <label for="jwt-inspect-input" class="form-label text-sm text-muted-ls mb-1">Paste JWT</label>
+              <textarea id="jwt-inspect-input" class="ls-textarea mb-3" rows="5" placeholder="eyJhbGciOiJIUzI1NiIs..." spellcheck="false"></textarea>
+              <div class="mb-3">
+                <button type="button" id="btn-inspect-jwt" class="ls-btn ls-btn-primary">Inspect token</button>
+              </div>
+              <div id="jwt-inspect-output" hidden>
+                <div id="jwt-inspect-status" class="mb-2"></div>
+                <div class="text-sm text-muted-ls mb-1">Header</div>
+                <pre id="jwt-inspect-header" class="ls-code mb-3"></pre>
+                <div class="text-sm text-muted-ls mb-1">Claims</div>
+                <pre id="jwt-inspect-claims" class="ls-code"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Slide-over Detail Drawer -->
+  <div id="drawer-backdrop" class="ls-drawer-backdrop"></div>
+  <aside id="detail-drawer" class="ls-drawer" aria-hidden="true" aria-label="Record details">
+    <div class="ls-drawer-head">
+      <h2 id="drawer-title" class="ls-drawer-title">Details</h2>
+      <button type="button" id="btn-close-drawer" class="ls-btn ls-btn-icon" aria-label="Close details">&times;</button>
+    </div>
+    <div id="drawer-body" class="ls-drawer-body"></div>
+  </aside>
+
+  <!-- Confirm Clear Image Cache Dialog -->
+  <dialog id="dialog-clear-cache" class="ls-dialog">
+    <div class="ls-dialog-head">
+      <h2 class="ls-dialog-title">Clear image resize cache</h2>
+    </div>
+    <div class="ls-dialog-body">
+      <p class="mb-0" id="dialog-clear-desc">This removes all cached resized variants under public/cache. Original uploads are untouched and variants regenerate on demand.</p>
+    </div>
+    <div class="ls-dialog-foot">
+      <button type="button" id="btn-cancel-clear" class="ls-btn">Cancel</button>
+      <button type="button" id="btn-confirm-clear" class="ls-btn ls-btn-danger">Clear cache</button>
+    </div>
+  </dialog>
+
+  <div id="ls-toast" class="ls-toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>
