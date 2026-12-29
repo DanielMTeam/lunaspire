@@ -183,6 +183,7 @@ type Collector struct {
 	imageResizeErrors atomic.Int64
 	activeResizes     atomic.Int64
 	activeStreams     atomic.Int64
+	clientIPResolver  atomic.Pointer[func(*http.Request) string]
 
 	mu        sync.Mutex
 	buckets   [historyMinutes]minuteBucket
@@ -272,6 +273,23 @@ func (c *Collector) AddActiveStreams(d int64) {
 
 func (c *Collector) ActiveStreams() int64 {
 	return c.activeStreams.Load()
+}
+
+func (c *Collector) SetClientIPResolver(fn func(*http.Request) string) {
+	if fn == nil {
+		c.clientIPResolver.Store(nil)
+		return
+	}
+	c.clientIPResolver.Store(&fn)
+}
+
+func (c *Collector) resolveClientIP(r *http.Request) string {
+	if fnPtr := c.clientIPResolver.Load(); fnPtr != nil && *fnPtr != nil {
+		if ip := strings.TrimSpace((*fnPtr)(r)); ip != "" {
+			return ip
+		}
+	}
+	return extractRemoteIP(r.RemoteAddr)
 }
 
 func (c *Collector) RuntimeCurrent() RuntimeSample {
@@ -643,7 +661,7 @@ func (c *Collector) Middleware(next http.Handler) http.Handler {
 		if pattern == "" {
 			pattern = "/*"
 		}
-		c.Record(r.Method, pattern, sanitizeRequestURI(r.URL), rec.status, dur, rec.bytes, extractRemoteIP(r.RemoteAddr))
+		c.Record(r.Method, pattern, sanitizeRequestURI(r.URL), rec.status, dur, rec.bytes, c.resolveClientIP(r))
 	})
 }
 
@@ -671,6 +689,9 @@ func round2(v float64) float64 {
 
 // Package-level helpers bound to Default.
 func Middleware(next http.Handler) http.Handler { return Default.Middleware(next) }
+func SetClientIPResolver(fn func(*http.Request) string) {
+	Default.SetClientIPResolver(fn)
+}
 func IncRateLimitRejected()                    { Default.IncRateLimitRejected() }
 func IncImageCacheHit()                        { Default.IncImageCacheHit() }
 func IncImageCacheMiss()                       { Default.IncImageCacheMiss() }

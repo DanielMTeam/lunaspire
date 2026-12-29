@@ -177,3 +177,41 @@ func TestMethodNormalizationAndActiveStreams(t *testing.T) {
 		t.Fatalf("expected unknown method normalized to OTHER /*, got %+v", snap.Routes)
 	}
 }
+
+func TestMiddlewareUsesClientIPResolver(t *testing.T) {
+	c := NewCollector()
+	t.Cleanup(c.Close)
+	r := chi.NewRouter()
+	r.Use(c.Middleware)
+	r.Get("/ping", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	c.SetClientIPResolver(func(r *http.Request) string {
+		return "203.0.113.42"
+	})
+	req1 := httptest.NewRequest(http.MethodGet, "/ping", nil)
+	req1.RemoteAddr = "172.18.0.1:42000"
+	r.ServeHTTP(httptest.NewRecorder(), req1)
+	if got := c.TrafficSnapshot().Recent[0].ClientIP; got != "203.0.113.42" {
+		t.Fatalf("expected resolved client IP 203.0.113.42, got %q", got)
+	}
+
+	c.SetClientIPResolver(func(r *http.Request) string {
+		return ""
+	})
+	req2 := httptest.NewRequest(http.MethodGet, "/ping", nil)
+	req2.RemoteAddr = "172.18.0.1:42001"
+	r.ServeHTTP(httptest.NewRecorder(), req2)
+	if got := c.TrafficSnapshot().Recent[0].ClientIP; got != "172.18.0.1" {
+		t.Fatalf("expected fallback IP 172.18.0.1 when resolver returns empty, got %q", got)
+	}
+
+	c.SetClientIPResolver(nil)
+	req3 := httptest.NewRequest(http.MethodGet, "/ping", nil)
+	req3.RemoteAddr = "172.18.0.1:42002"
+	r.ServeHTTP(httptest.NewRecorder(), req3)
+	if got := c.TrafficSnapshot().Recent[0].ClientIP; got != "172.18.0.1" {
+		t.Fatalf("expected fallback IP 172.18.0.1 when resolver cleared, got %q", got)
+	}
+}

@@ -62,6 +62,12 @@ func main() {
 	}))
 
 	// Collect lightweight in-process HTTP metrics
+	metrics.SetClientIPResolver(func(r *http.Request) string {
+		if ip, err := ratelimit.ClientIP(r); err == nil && ip != "" {
+			return ip
+		}
+		return ""
+	})
 	r.Use(metrics.Middleware)
 
 	// static files (no dir listings, sandbox anything that isn't an image)
